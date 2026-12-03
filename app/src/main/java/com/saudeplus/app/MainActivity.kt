@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
@@ -239,6 +240,9 @@ fun HomeScreen() {
     var editing by remember { mutableStateOf<Medication?>(null) }
     var toDelete by remember { mutableStateOf<Medication?>(null) }
     var calendarMedId by remember { mutableStateOf<Int?>(null) }
+    var screen by remember { mutableStateOf<String?>(null) } // "consultas" | "familiar"
+    var restock by remember { mutableStateOf<Medication?>(null) }
+    val appointments by CareStore.appointments.collectAsState()
     var dayDetail by remember { mutableStateOf<java.time.LocalDate?>(null) }
     var symptomDate by remember { mutableStateOf<java.time.LocalDate?>(null) }
     val calendarMed = calendarMedId?.let { id -> meds.firstOrNull { it.id == id } }
@@ -246,12 +250,17 @@ fun HomeScreen() {
     val dateText = today.format(DateTimeFormatter.ofPattern("EEEE, d 'de' MMMM", Locale("pt", "BR")))
         .replaceFirstChar { it.uppercase() }
 
-    if (calendarMed != null) {
+    if (screen == "consultas") {
+        AppointmentsScreen(onBack = { screen = null })
+    } else if (screen == "familiar") {
+        CaregiverScreen(onBack = { screen = null })
+    } else if (calendarMed != null) {
         CalendarScreen(
             med = calendarMed,
             onBack = { calendarMedId = null },
             onEdit = { editing = calendarMed },
             onDelete = { toDelete = calendarMed },
+            onRestock = { restock = calendarMed },
         )
     } else Scaffold(
         topBar = {
@@ -267,6 +276,22 @@ fun HomeScreen() {
                         Icon(Icons.Filled.MoreVert, contentDescription = "Menu")
                     }
                     DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Consultas e exames") },
+                            leadingIcon = { Icon(Icons.Filled.DateRange, contentDescription = null) },
+                            onClick = {
+                                showMenu = false
+                                screen = "consultas"
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Avisar familiar") },
+                            leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
+                            onClick = {
+                                showMenu = false
+                                screen = "familiar"
+                            },
+                        )
                         DropdownMenuItem(
                             text = { Text("Fazer backup") },
                             leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
@@ -369,6 +394,28 @@ fun HomeScreen() {
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 170.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                // Estoque baixo: avisa para comprar/renovar receita.
+                val lowStock = meds.filter { it.isLowStock }
+                items(lowStock, key = { "estoque${it.id}" }) { med ->
+                    val st = med.stock ?: 0.0
+                    WarningBanner(
+                        text = if (st <= 0.0) "${med.name}: acabou! Compre ou renove a receita."
+                        else "${med.name}: restam ${fmtQty(st)} (~${med.daysLeft} dias). Compre ou renove a receita.",
+                        button = "Repor",
+                        onClick = { restock = med },
+                        padded = false,
+                    )
+                }
+
+                // Próximas consultas/exames (até 30 dias).
+                val nextAppts = appointments
+                    .filter { !it.dateTime.isBefore(now.minusHours(2)) && it.dateTime.isBefore(now.plusDays(30)) }
+                    .sortedBy { it.dateTime }
+                    .take(2)
+                items(nextAppts, key = { "consulta${it.id}" }) { a ->
+                    AppointmentCard(a, onClick = { screen = "consultas" })
+                }
+
                 // Calendário geral: verde = tudo certo, amarelo = esqueceu, vermelho = sintomas.
                 item(key = "calendario") {
                     GeneralCalendarCard(
@@ -376,6 +423,7 @@ fun HomeScreen() {
                         meds = meds,
                         taken = taken,
                         symptoms = symptoms,
+                        appointmentDays = appointments.map { it.dateTime.toLocalDate() }.toSet(),
                         onDayClick = { dayDetail = it },
                     )
                 }
@@ -453,9 +501,14 @@ fun HomeScreen() {
             meds = meds,
             taken = taken,
             symptoms = symptoms,
+            appointments = appointments.filter { it.dateTime.toLocalDate() == date },
             onAddSymptom = { symptomDate = date },
             onDismiss = { dayDetail = null },
         )
+    }
+
+    restock?.let { med ->
+        RestockDialog(med = meds.firstOrNull { it.id == med.id } ?: med, onDismiss = { restock = null })
     }
 
     symptomDate?.let { date ->
@@ -470,8 +523,8 @@ fun HomeScreen() {
         MedDialog(
             initial = null,
             onDismiss = { showAdd = false },
-            onSave = { name, dose, h, m, days ->
-                val med = MedStore.add(name, dose, h, m, days)
+            onSave = { template ->
+                val med = MedStore.add(template)
                 Reminders.schedule(context, med)
                 showAdd = false
             },
@@ -482,8 +535,7 @@ fun HomeScreen() {
         MedDialog(
             initial = med,
             onDismiss = { editing = null },
-            onSave = { name, dose, h, m, days ->
-                val updated = med.copy(name = name, dose = dose, hour = h, minute = m, days = days)
+            onSave = { updated ->
                 MedStore.update(updated)
                 Reminders.schedule(context, updated)
                 editing = null
@@ -531,9 +583,12 @@ fun WarningBanner(
     onClick: () -> Unit,
     color: Color = Color(0xFFE65100),
     background: Color = Color(0xFFFFF3E0),
+    padded: Boolean = true,
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp),
+        modifier = Modifier.fillMaxWidth().then(
+            if (padded) Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp) else Modifier
+        ),
         colors = CardDefaults.cardColors(containerColor = background),
     ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -593,6 +648,14 @@ fun MedCard(
                 Text(med.name, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 if (med.dose.isNotBlank()) Text(med.dose, color = Color.Gray)
                 if (!med.isDaily) Text(med.daysText, color = Teal, fontSize = 13.sp)
+                med.stockText?.let {
+                    Text(
+                        if (med.isLowStock) "⚠ $it" else it,
+                        color = if (med.isLowStock) Color(0xFFE65100) else Color.Gray,
+                        fontSize = 13.sp,
+                        fontWeight = if (med.isLowStock) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                }
                 when {
                     isTaken -> Text("Tomado às ${formatTime(takenAt!!)}", color = Green, fontSize = 13.sp)
                     late -> Text("Atrasado", color = LateRed, fontSize = 13.sp)
@@ -652,7 +715,7 @@ fun OtherDayCard(med: Medication, today: java.time.LocalDate, onOpenCalendar: ()
 fun MedDialog(
     initial: Medication?,
     onDismiss: () -> Unit,
-    onSave: (name: String, dose: String, hour: Int, minute: Int, days: Set<Int>) -> Unit,
+    onSave: (Medication) -> Unit,
 ) {
     val context = LocalContext.current
     var name by remember { mutableStateOf(initial?.name ?: "") }
@@ -662,6 +725,14 @@ fun MedDialog(
     var minute by remember { mutableStateOf(initial?.minute ?: nowTime.minute) }
     var days by remember { mutableStateOf(initial?.days ?: ALL_DAYS) }
     val daily = days.containsAll(ALL_DAYS)
+    // Estoque (opcional).
+    var trackStock by remember { mutableStateOf(initial?.stock != null) }
+    var stockText by remember { mutableStateOf(initial?.stock?.let { fmtQty(it) } ?: "") }
+    var perDoseText by remember { mutableStateOf(fmtQty(initial?.perDose ?: 1.0)) }
+    var lowDays by remember { mutableStateOf(initial?.lowDays ?: 7) }
+    val stockValue = stockText.replace(',', '.').toDoubleOrNull()
+    val perDoseValue = perDoseText.replace(',', '.').toDoubleOrNull()?.takeIf { it > 0 }
+    val stockValid = !trackStock || (stockValue != null && stockValue >= 0 && perDoseValue != null)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -730,12 +801,58 @@ fun MedDialog(
                     fontSize = 12.sp,
                     color = Color.Gray,
                 )
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Controlar estoque", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                    androidx.compose.material3.Switch(checked = trackStock, onCheckedChange = { trackStock = it })
+                }
+                if (trackStock) {
+                    OutlinedTextField(
+                        value = stockText,
+                        onValueChange = { stockText = it },
+                        label = { Text("Quantos comprimidos tem agora") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
+                    )
+                    OutlinedTextField(
+                        value = perDoseText,
+                        onValueChange = { perDoseText = it },
+                        label = { Text("Comprimidos por dose") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
+                    )
+                    Text("Avisar quando der para:", fontSize = 14.sp)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(3, 5, 7, 10, 15).forEach { d ->
+                            FilterChip(selected = lowDays == d, onClick = { lowDays = d }, label = { Text("$d dias") })
+                        }
+                    }
+                    Text(
+                        "Ao marcar \"Tomei\" o estoque diminui sozinho. Você é avisado antes de acabar para comprar ou renovar a receita.",
+                        fontSize = 12.sp,
+                        color = Color.Gray,
+                    )
+                }
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { onSave(name, dose, hour, minute, days) },
-                enabled = name.isNotBlank() && days.isNotEmpty(),
+                onClick = {
+                    val base = initial ?: Medication(0, name, dose, hour, minute)
+                    onSave(
+                        base.copy(
+                            name = name,
+                            dose = dose,
+                            hour = hour,
+                            minute = minute,
+                            days = days,
+                            stock = if (trackStock) stockValue else null,
+                            perDose = if (trackStock) perDoseValue ?: 1.0 else base.perDose,
+                            lowDays = lowDays,
+                        )
+                    )
+                },
+                enabled = name.isNotBlank() && days.isNotEmpty() && stockValid,
             ) { Text("Salvar") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },

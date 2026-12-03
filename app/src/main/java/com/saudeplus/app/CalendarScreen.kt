@@ -67,6 +67,7 @@ fun CalendarScreen(
     onBack: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    onRestock: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -192,6 +193,27 @@ fun CalendarScreen(
             }
 
             Spacer(Modifier.height(16.dp))
+            med.stockText?.let { stock ->
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (med.isLowStock) Color(0xFFFFF3E0) else Color.White,
+                    ),
+                ) {
+                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(stock, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                if (med.isLowStock) "⚠ Compre ou renove a receita" else "Aviso quando faltar ${med.lowDays} dias",
+                                fontSize = 13.sp,
+                                color = if (med.isLowStock) Color(0xFFE65100) else Color.Gray,
+                            )
+                        }
+                        androidx.compose.material3.Button(onClick = onRestock) { Text("Repor") }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = Color.White),

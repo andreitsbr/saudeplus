@@ -30,7 +30,31 @@ data class Medication(
     val days: Set<Int> = ALL_DAYS,
     /** Data a partir da qual o medicamento passou a valer (para o calendário). */
     val startDate: LocalDate = LocalDate.now(),
+    /** Comprimidos (ou unidades) restantes; null = estoque não controlado. */
+    val stock: Double? = null,
+    /** Quantos comprimidos por dose (desconta do estoque ao marcar "Tomei"). */
+    val perDose: Double = 1.0,
+    /** Avisar quando o estoque der para esta quantidade de dias ou menos. */
+    val lowDays: Int = 7,
 ) {
+    /** Doses por dia, em média (medicamento semanal toma menos). */
+    private val dosesPerDay: Double get() = days.size / 7.0
+
+    /** Dias que o estoque ainda dura, ou null se não controla estoque. */
+    val daysLeft: Int?
+        get() = stock?.let { st ->
+            val perDay = perDose * dosesPerDay
+            if (perDay <= 0) null else (st / perDay).toInt()
+        }
+
+    val isLowStock: Boolean get() = daysLeft?.let { it <= lowDays } ?: false
+
+    val stockText: String?
+        get() = stock?.let { st ->
+            val left = daysLeft
+            "Estoque: ${fmtQty(st)}" + if (left != null) " (~$left ${if (left == 1) "dia" else "dias"})" else ""
+        }
+
     val timeText: String get() = "%02d:%02d".format(hour, minute)
 
     val isDaily: Boolean get() = days.containsAll(ALL_DAYS)
@@ -58,6 +82,10 @@ data class Medication(
 }
 
 fun DayOfWeek.short(): String = dayShort(value)
+
+/** Mostra 10 em vez de 10.0 e 0,5 com vírgula. */
+fun fmtQty(v: Double): String =
+    if (v == Math.floor(v)) v.toLong().toString() else "%.1f".format(java.util.Locale("pt", "BR"), v)
 
 /** Sintomas mais comuns, mostrados como atalhos na hora de registrar. */
 val COMMON_SYMPTOMS = listOf(
@@ -95,6 +123,7 @@ object MedStore {
     private const val KEEP_DAYS = 400L
 
     private lateinit var prefs: SharedPreferences
+    private lateinit var appContext: Context
 
     private val _meds = MutableStateFlow<List<Medication>>(emptyList())
     val meds: StateFlow<List<Medication>> = _meds.asStateFlow()
@@ -108,7 +137,9 @@ object MedStore {
     @Synchronized
     fun init(context: Context) {
         if (::prefs.isInitialized) return
-        prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        appContext = context.applicationContext
+        prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        CareStore.init(appContext)
         reload()
     }
 
@@ -132,10 +163,16 @@ object MedStore {
 
     fun find(id: Int): Medication? = _meds.value.firstOrNull { it.id == id }
 
+    /** Adiciona um medicamento novo a partir de um modelo (o id é gerado aqui). */
     @Synchronized
-    fun add(name: String, dose: String, hour: Int, minute: Int, days: Set<Int>): Medication {
+    fun add(template: Medication): Medication {
         val id = prefs.getInt(KEY_NEXT_ID, 1)
-        val med = Medication(id, name.trim(), dose.trim(), hour, minute, days.ifEmpty { ALL_DAYS })
+        val med = template.copy(
+            id = id,
+            name = template.name.trim(),
+            dose = template.dose.trim(),
+            days = template.days.ifEmpty { ALL_DAYS },
+        )
         val list = _meds.value + med
         prefs.edit().putInt(KEY_NEXT_ID, id + 1).putString(KEY_MEDS, medsToJson(list)).apply()
         _meds.value = list
@@ -162,10 +199,37 @@ object MedStore {
         _taken.value = taken
     }
 
+    /** Soma (ou corrige) o estoque, ex.: comprou uma caixa nova. */
+    @Synchronized
+    fun addStock(medId: Int, amount: Double) {
+        val med = find(medId) ?: return
+        saveMed(med.copy(stock = ((med.stock ?: 0.0) + amount).coerceAtLeast(0.0)))
+    }
+
+    private fun saveMed(med: Medication) {
+        val list = _meds.value.map { if (it.id == med.id) med else it }
+        prefs.edit().putString(KEY_MEDS, medsToJson(list)).apply()
+        _meds.value = list
+    }
+
     @Synchronized
     fun setTaken(medId: Int, taken: Boolean, date: LocalDate = LocalDate.now()) {
         val cutoff = LocalDate.now().minusDays(KEEP_DAYS)
         val map = _taken.value.toMutableMap()
+        val wasTaken = map.containsKey(key(medId, date))
+        // Estoque: desconta ao marcar, devolve ao desmarcar.
+        find(medId)?.let { med ->
+            val st = med.stock
+            if (st != null && wasTaken != taken) {
+                val newStock = (if (taken) st - med.perDose else st + med.perDose).coerceAtLeast(0.0)
+                val updated = med.copy(stock = newStock)
+                saveMed(updated)
+                // Avisa ao entrar na faixa de estoque baixo e quando acabar.
+                if (taken && ((updated.isLowStock && !med.isLowStock) || (newStock <= 0.0 && st > 0.0))) {
+                    Reminders.showLowStock(appContext, updated)
+                }
+            }
+        }
         if (taken) {
             // Dia passado marcado depois: registra o horário previsto daquele dia.
             val med = find(medId)
@@ -248,6 +312,7 @@ object MedStore {
         .put("meds", JSONArray(medsToJson(_meds.value)))
         .put("taken", JSONObject(takenToJson(_taken.value)))
         .put("symptoms", JSONArray(symptomsToJson(_symptoms.value)))
+        .put("care", CareStore.exportJson())
         .toString(2)
 
     /**
@@ -275,6 +340,7 @@ object MedStore {
         _taken.value = taken
         _symptoms.value = symptoms
         _meds.value = meds
+        o.optJSONObject("care")?.let { CareStore.importJson(it) }
         return oldIds
     }
 
@@ -301,6 +367,9 @@ object MedStore {
                 minute = o.getInt("minute"),
                 days = days,
                 startDate = start,
+                stock = if (o.has("stock") && !o.isNull("stock")) o.getDouble("stock") else null,
+                perDose = o.optDouble("perDose", 1.0).takeIf { it > 0 } ?: 1.0,
+                lowDays = o.optInt("lowDays", 7),
             )
         }
     }.getOrDefault(emptyList())
@@ -317,6 +386,9 @@ object MedStore {
                     .put("minute", m.minute)
                     .put("days", JSONArray(m.days.sorted()))
                     .put("start", m.startDate.toString())
+                    .put("stock", m.stock ?: JSONObject.NULL)
+                    .put("perDose", m.perDose)
+                    .put("lowDays", m.lowDays)
             )
         }
         return arr.toString()

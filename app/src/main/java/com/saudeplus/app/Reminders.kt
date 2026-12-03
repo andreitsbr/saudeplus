@@ -25,6 +25,10 @@ object Reminders {
     const val ACTION_TAKEN = "com.saudeplus.app.TAKEN"
     const val ACTION_FOLLOW_UP = "com.saudeplus.app.FOLLOW_UP"
     const val EXTRA_COUNT = "count"
+    const val ACTION_CAREGIVER = "com.saudeplus.app.CAREGIVER"
+    const val ACTION_APPOINTMENT = "com.saudeplus.app.APPOINTMENT"
+    const val EXTRA_APPT_ID = "appt_id"
+    const val EXTRA_STAGE = "stage"
     const val EXTRA_MED_ID = "med_id"
     private const val TEST_ID = 999_999
 
@@ -114,10 +118,145 @@ object Reminders {
         setAlarm(context, LocalDateTime.now().plusMinutes(FOLLOW_UP_MINUTES), followUpIntent(context, medId, count))
     }
 
-    /** Marcou como tomado: some com o aviso e cancela as repetições. */
+    /** Marcou como tomado: some com o aviso e cancela as repetições e o aviso ao familiar. */
     fun onTaken(context: Context, medId: Int) {
         NotificationManagerCompat.from(context).cancel(medId)
-        context.getSystemService(AlarmManager::class.java).cancel(followUpIntent(context, medId, 0))
+        val am = context.getSystemService(AlarmManager::class.java)
+        am.cancel(followUpIntent(context, medId, 0))
+        am.cancel(caregiverIntent(context, medId))
+    }
+
+    // ---------- Familiar / cuidador ----------
+
+    private fun caregiverIntent(context: Context, medId: Int): PendingIntent =
+        PendingIntent.getBroadcast(
+            context, 300_000 + medId,
+            Intent(context, ReminderReceiver::class.java)
+                .setAction(ACTION_CAREGIVER)
+                .putExtra(EXTRA_MED_ID, medId),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+    /** Agenda o SMS ao familiar caso a dose continue sem ser marcada. */
+    internal fun scheduleCaregiverAlert(context: Context, med: Medication) {
+        val c = CareStore.caregiver.value
+        if (!c.enabled || c.phone.isBlank()) return
+        setAlarm(context, LocalDateTime.now().plusMinutes(c.delayMinutes.toLong()), caregiverIntent(context, med.id))
+    }
+
+    fun canSendSms(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
+
+    /** Envia um SMS ao familiar. Retorna false se faltar permissão, número ou se falhar. */
+    fun sendCaregiverSms(context: Context, text: String): Boolean {
+        val c = CareStore.caregiver.value
+        if (c.phone.isBlank() || !canSendSms(context)) return false
+        return try {
+            val sms = if (Build.VERSION.SDK_INT >= 31) {
+                context.getSystemService(android.telephony.SmsManager::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                android.telephony.SmsManager.getDefault()
+            }
+            sms.sendMultipartTextMessage(c.phone, null, sms.divideMessage(text), null, null)
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    fun caregiverMessage(med: Medication): String {
+        val who = CareStore.caregiver.value.patientName.ifBlank { "O paciente" }
+        val dose = if (med.dose.isNotBlank()) " (${med.dose})" else ""
+        return "Saúde+: $who ainda não marcou a dose de ${med.name}$dose das ${med.timeText} de hoje. " +
+            "Talvez valha a pena ligar para confirmar."
+    }
+
+    // ---------- Estoque ----------
+
+    fun showLowStock(context: Context, med: Medication) {
+        if (!notificationsEnabled(context)) return
+        createChannel(context)
+        val st = med.stock ?: return
+        val title = if (st <= 0.0) "${med.name}: acabou o estoque" else "${med.name}: estoque baixo"
+        val left = med.daysLeft
+        val text = if (st <= 0.0) {
+            "Compre mais ou renove a receita para não ficar sem."
+        } else {
+            "Restam ${fmtQty(st)} (~$left ${if (left == 1) "dia" else "dias"}). Compre ou renove a receita a tempo."
+        }
+        val openApp = PendingIntent.getActivity(
+            context, 500_000 + med.id,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val n = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_pill)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(openApp)
+            .setAutoCancel(true)
+            .build()
+        try {
+            NotificationManagerCompat.from(context).notify(500_000 + med.id, n)
+        } catch (e: SecurityException) { }
+    }
+
+    // ---------- Consultas e exames ----------
+
+    private fun appointmentIntent(context: Context, apptId: Int, stage: Int): PendingIntent =
+        PendingIntent.getBroadcast(
+            context, 1_000_000 + apptId * 2 + stage,
+            Intent(context, ReminderReceiver::class.java)
+                .setAction(ACTION_APPOINTMENT)
+                .putExtra(EXTRA_APPT_ID, apptId)
+                .putExtra(EXTRA_STAGE, stage),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+    /** Avisa 1 dia antes e 2 horas antes da consulta/exame. */
+    fun scheduleAppointment(context: Context, appt: Appointment) {
+        val now = LocalDateTime.now()
+        listOf(0 to appt.dateTime.minusDays(1), 1 to appt.dateTime.minusHours(2)).forEach { (stage, at) ->
+            if (at.isAfter(now)) setAlarm(context, at, appointmentIntent(context, appt.id, stage))
+        }
+    }
+
+    fun cancelAppointment(context: Context, apptId: Int) {
+        val am = context.getSystemService(AlarmManager::class.java)
+        am.cancel(appointmentIntent(context, apptId, 0))
+        am.cancel(appointmentIntent(context, apptId, 1))
+        NotificationManagerCompat.from(context).cancel(2_000_000 + apptId)
+    }
+
+    internal fun showAppointment(context: Context, appt: Appointment, stage: Int) {
+        if (!notificationsEnabled(context)) return
+        createChannel(context)
+        val whenText = if (stage == 0) "Amanhã" else "Hoje"
+        val time = appt.dateTime.toLocalTime().toString().take(5)
+        val text = buildString {
+            append("$whenText às $time")
+            if (appt.place.isNotBlank()) append(" · ${appt.place}")
+            if (appt.notes.isNotBlank()) append("\n${appt.notes}")
+        }
+        val openApp = PendingIntent.getActivity(
+            context, 2_000_000 + appt.id,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val n = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_pill)
+            .setContentTitle("${appt.kind}: ${appt.title}")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setCategory(NotificationCompat.CATEGORY_EVENT)
+            .setContentIntent(openApp)
+            .setAutoCancel(true)
+            .build()
+        try {
+            NotificationManagerCompat.from(context).notify(2_000_000 + appt.id, n)
+        } catch (e: SecurityException) { }
     }
 
     fun cancel(context: Context, medId: Int) {
@@ -127,6 +266,7 @@ object Reminders {
 
     fun scheduleAll(context: Context) {
         MedStore.meds.value.forEach { schedule(context, it) }
+        CareStore.appointments.value.forEach { scheduleAppointment(context, it) }
     }
 
     fun showNotification(context: Context, med: Medication, test: Boolean = false, late: Boolean = false) {
@@ -176,6 +316,12 @@ object Reminders {
 class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         MedStore.init(context)
+        if (intent.action == Reminders.ACTION_APPOINTMENT) {
+            val id = intent.getIntExtra(Reminders.EXTRA_APPT_ID, -1)
+            val appt = CareStore.appointments.value.firstOrNull { it.id == id } ?: return
+            Reminders.showAppointment(context, appt, intent.getIntExtra(Reminders.EXTRA_STAGE, 0))
+            return
+        }
         val medId = intent.getIntExtra(Reminders.EXTRA_MED_ID, -1)
         val med = MedStore.find(medId) ?: return
         when (intent.action) {
@@ -183,6 +329,7 @@ class ReminderReceiver : BroadcastReceiver() {
                 if (med.isDueOn(LocalDate.now()) && MedStore.takenAt(med.id) == null) {
                     Reminders.showNotification(context, med)
                     Reminders.scheduleFollowUp(context, med.id, 1)
+                    Reminders.scheduleCaregiverAlert(context, med)
                 }
                 Reminders.onAlarmFired(context, med) // próximo dia programado
             }
@@ -192,6 +339,12 @@ class ReminderReceiver : BroadcastReceiver() {
                 if (MedStore.takenAt(med.id) == null) {
                     Reminders.showNotification(context, med, late = true)
                     if (count < Reminders.MAX_FOLLOW_UPS) Reminders.scheduleFollowUp(context, med.id, count + 1)
+                }
+            }
+            Reminders.ACTION_CAREGIVER -> {
+                // Dose ainda não marcada depois do prazo: avisa o familiar por SMS.
+                if (MedStore.takenAt(med.id) == null) {
+                    Reminders.sendCaregiverSms(context, Reminders.caregiverMessage(med))
                 }
             }
             Reminders.ACTION_TAKEN -> {

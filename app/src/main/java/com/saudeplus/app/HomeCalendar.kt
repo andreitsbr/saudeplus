@@ -99,6 +99,7 @@ fun GeneralCalendarCard(
     meds: List<Medication>,
     taken: Map<String, Long>,
     symptoms: List<Symptom>,
+    appointmentDays: Set<LocalDate> = emptySet(),
     onDayClick: (LocalDate) -> Unit,
 ) {
     val today = now.toLocalDate()
@@ -151,6 +152,7 @@ fun GeneralCalendarCard(
                                     date = date,
                                     status = overallStatus(date, now, meds, taken, symptoms),
                                     isToday = date == today,
+                                    hasAppointment = date in appointmentDays,
                                     onClick = { onDayClick(date) },
                                 )
                             }
@@ -167,13 +169,20 @@ fun GeneralCalendarCard(
                 LegendDot(Green, "Tudo certo")
                 LegendDot(Yellow, "Esqueceu")
                 LegendDot(SymptomRed, "Sintomas")
+                LegendDot(ApptBlue, "Consulta")
             }
         }
     }
 }
 
 @Composable
-private fun OverallCell(date: LocalDate, status: DayOverall, isToday: Boolean, onClick: () -> Unit) {
+private fun OverallCell(
+    date: LocalDate,
+    status: DayOverall,
+    isToday: Boolean,
+    hasAppointment: Boolean,
+    onClick: () -> Unit,
+) {
     val (bg, fg) = when (status) {
         DayOverall.SYMPTOMS -> SymptomRed to Color.White
         DayOverall.MISSED -> Yellow to Color(0xFF3E2723)
@@ -190,6 +199,18 @@ private fun OverallCell(date: LocalDate, status: DayOverall, isToday: Boolean, o
             fontSize = 14.sp,
             fontWeight = if (status != DayOverall.NONE || isToday) FontWeight.Bold else FontWeight.Normal,
         )
+        // Ponto azul = dia com consulta/exame.
+        if (hasAppointment) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 3.dp)
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(ApptBlue)
+                    .border(1.dp, Color.White, CircleShape)
+            )
+        }
     }
 }
 
@@ -210,6 +231,7 @@ fun DayDetailDialog(
     meds: List<Medication>,
     taken: Map<String, Long>,
     symptoms: List<Symptom>,
+    appointments: List<Appointment> = emptyList(),
     onAddSymptom: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -229,6 +251,14 @@ fun DayDetailDialog(
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                appointments.sortedBy { it.dateTime }.forEach { a ->
+                    Text(
+                        "📅 ${a.kind}: ${a.title} às ${a.dateTime.toLocalTime().toString().take(5)}",
+                        color = ApptBlue,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                if (appointments.isNotEmpty()) HorizontalDivider(Modifier.padding(vertical = 6.dp))
                 Text("Medicamentos", fontWeight = FontWeight.SemiBold)
                 if (due.isEmpty()) Text("Nenhum programado.", color = Color.Gray, fontSize = 14.sp)
                 due.forEach { m ->
