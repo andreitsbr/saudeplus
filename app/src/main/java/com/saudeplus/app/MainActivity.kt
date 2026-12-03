@@ -137,6 +137,7 @@ fun HomeScreen() {
     val context = LocalContext.current
     val meds by MedStore.meds.collectAsState()
     val taken by MedStore.taken.collectAsState()
+    val symptoms by MedStore.symptoms.collectAsState()
 
     // "Agora" atualizado periodicamente e ao voltar para o app (vira o dia, atrasos etc.).
     var now by remember { mutableStateOf(LocalDateTime.now()) }
@@ -238,6 +239,8 @@ fun HomeScreen() {
     var editing by remember { mutableStateOf<Medication?>(null) }
     var toDelete by remember { mutableStateOf<Medication?>(null) }
     var calendarMedId by remember { mutableStateOf<Int?>(null) }
+    var dayDetail by remember { mutableStateOf<java.time.LocalDate?>(null) }
+    var symptomDate by remember { mutableStateOf<java.time.LocalDate?>(null) }
     val calendarMed = calendarMedId?.let { id -> meds.firstOrNull { it.id == id } }
 
     val dateText = today.format(DateTimeFormatter.ofPattern("EEEE, d 'de' MMMM", Locale("pt", "BR")))
@@ -313,13 +316,22 @@ fun HomeScreen() {
             )
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { showAdd = true },
-                icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                text = { Text("Adicionar") },
-                containerColor = Teal,
-                contentColor = Color.White,
-            )
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ExtendedFloatingActionButton(
+                    onClick = { symptomDate = today },
+                    icon = { Icon(Icons.Filled.Warning, contentDescription = null) },
+                    text = { Text("Sintoma") },
+                    containerColor = SymptomRed,
+                    contentColor = Color.White,
+                )
+                ExtendedFloatingActionButton(
+                    onClick = { showAdd = true },
+                    icon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                    text = { Text("Medicamento") },
+                    containerColor = Teal,
+                    contentColor = Color.White,
+                )
+            }
         },
     ) { padding ->
         Column(
@@ -353,42 +365,55 @@ fun HomeScreen() {
                     background = Color(0xFFE0F2F1),
                 )
             }
-            if (sorted.isEmpty()) {
-                Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        "Nenhum medicamento ainda.\nToque em \"Adicionar\" para começar.\n\nTem um backup? Use o menu ⋮ → Restaurar backup.",
-                        textAlign = TextAlign.Center,
-                        fontSize = 18.sp,
-                        color = Color.Gray,
-                    )
-                }
-                return@Column
-            }
-
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                Text(
-                    when {
-                        dueToday.isEmpty() -> "Nenhum medicamento para hoje"
-                        doneCount == dueToday.size -> "Tudo tomado hoje! 🎉"
-                        else -> "$doneCount de ${dueToday.size} tomados hoje"
-                    },
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                if (dueToday.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    LinearProgressIndicator(
-                        progress = { doneCount.toFloat() / dueToday.size },
-                        modifier = Modifier.fillMaxWidth().height(8.dp),
-                        color = Green,
-                    )
-                }
-            }
-
             LazyColumn(
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 170.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                // Calendário geral: verde = tudo certo, amarelo = esqueceu, vermelho = sintomas.
+                item(key = "calendario") {
+                    GeneralCalendarCard(
+                        now = now,
+                        meds = meds,
+                        taken = taken,
+                        symptoms = symptoms,
+                        onDayClick = { dayDetail = it },
+                    )
+                }
+
+                if (sorted.isEmpty()) {
+                    item(key = "vazio") {
+                        Text(
+                            "Nenhum medicamento ainda.\nToque em \"Medicamento\" para começar.\n\nTem um backup? Use o menu ⋮ → Restaurar backup.",
+                            textAlign = TextAlign.Center,
+                            fontSize = 16.sp,
+                            color = Color.Gray,
+                            modifier = Modifier.fillMaxWidth().padding(24.dp),
+                        )
+                    }
+                } else {
+                    item(key = "progresso") {
+                        Column(Modifier.padding(top = 4.dp)) {
+                            Text(
+                                when {
+                                    dueToday.isEmpty() -> "Nenhum medicamento para hoje"
+                                    doneCount == dueToday.size -> "Tudo tomado hoje! 🎉"
+                                    else -> "$doneCount de ${dueToday.size} tomados hoje"
+                                },
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            if (dueToday.isNotEmpty()) {
+                                Spacer(Modifier.height(8.dp))
+                                LinearProgressIndicator(
+                                    progress = { doneCount.toFloat() / dueToday.size },
+                                    modifier = Modifier.fillMaxWidth().height(8.dp),
+                                    color = Green,
+                                )
+                            }
+                        }
+                    }
+                }
+
                 items(dueToday, key = { it.id }) { med ->
                     val takenAt = taken[MedStore.key(med.id, today)]
                     val late = takenAt == null && now.toLocalTime() > LocalTime.of(med.hour, med.minute)
@@ -419,6 +444,22 @@ fun HomeScreen() {
                 }
             }
         }
+    }
+
+    dayDetail?.let { date ->
+        DayDetailDialog(
+            date = date,
+            now = now,
+            meds = meds,
+            taken = taken,
+            symptoms = symptoms,
+            onAddSymptom = { symptomDate = date },
+            onDismiss = { dayDetail = null },
+        )
+    }
+
+    symptomDate?.let { date ->
+        SymptomDialog(date = date, onDismiss = { symptomDate = null })
     }
 
     if (showUpdate) {

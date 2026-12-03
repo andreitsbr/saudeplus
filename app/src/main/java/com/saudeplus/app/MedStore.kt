@@ -59,16 +59,38 @@ data class Medication(
 
 fun DayOfWeek.short(): String = dayShort(value)
 
+/** Sintomas mais comuns, mostrados como atalhos na hora de registrar. */
+val COMMON_SYMPTOMS = listOf(
+    "Dor de cabeça", "Tontura", "Diarreia", "Náusea", "Vômito", "Dor de estômago",
+    "Febre", "Cansaço", "Sonolência", "Insônia", "Dor no corpo", "Coceira",
+    "Manchas na pele", "Falta de ar", "Palpitação", "Prisão de ventre", "Falta de apetite", "Ansiedade",
+)
+
+val INTENSITY_LABELS = mapOf(1 to "Leve", 2 to "Moderado", 3 to "Forte")
+
+data class Symptom(
+    val id: Long,
+    val date: LocalDate,
+    /** Horário do registro, "HH:mm". */
+    val time: String,
+    val name: String,
+    /** 1 = leve, 2 = moderado, 3 = forte. */
+    val intensity: Int,
+    val note: String,
+)
+
 /**
  * Armazenamento simples em SharedPreferences (JSON).
  * - Lista de medicamentos
  * - Registros de "tomado": chave "id|aaaa-mm-dd" -> horário (epoch ms)
+ * - Sintomas registrados por dia
  */
 object MedStore {
     private const val PREFS = "saudeplus"
     private const val KEY_MEDS = "meds"
     private const val KEY_TAKEN = "taken"
     private const val KEY_NEXT_ID = "next_id"
+    private const val KEY_SYMPTOMS = "symptoms"
     /** Histórico mantido para o calendário (~13 meses). */
     private const val KEEP_DAYS = 400L
 
@@ -79,6 +101,9 @@ object MedStore {
 
     private val _taken = MutableStateFlow<Map<String, Long>>(emptyMap())
     val taken: StateFlow<Map<String, Long>> = _taken.asStateFlow()
+
+    private val _symptoms = MutableStateFlow<List<Symptom>>(emptyList())
+    val symptoms: StateFlow<List<Symptom>> = _symptoms.asStateFlow()
 
     @Synchronized
     fun init(context: Context) {
@@ -91,6 +116,7 @@ object MedStore {
     fun reload() {
         val taken = parseTaken(prefs.getString(KEY_TAKEN, "{}") ?: "{}")
         _taken.value = taken
+        _symptoms.value = parseSymptoms(prefs.getString(KEY_SYMPTOMS, "[]") ?: "[]")
         val json = prefs.getString(KEY_MEDS, "[]") ?: "[]"
         val meds = parseMeds(json, taken)
         _meds.value = meds
@@ -161,6 +187,57 @@ object MedStore {
         _taken.value = map
     }
 
+    @Synchronized
+    fun addSymptom(date: LocalDate, time: String, name: String, intensity: Int, note: String) {
+        val cutoff = LocalDate.now().minusDays(KEEP_DAYS)
+        // Id único mesmo ao salvar vários sintomas no mesmo milissegundo.
+        val id = maxOf(System.currentTimeMillis(), (_symptoms.value.maxOfOrNull { it.id } ?: 0L) + 1)
+        val item = Symptom(id, date, time, name.trim(), intensity.coerceIn(1, 3), note.trim())
+        val list = (_symptoms.value + item).filterNot { it.date.isBefore(cutoff) }
+        prefs.edit().putString(KEY_SYMPTOMS, symptomsToJson(list)).apply()
+        _symptoms.value = list
+    }
+
+    @Synchronized
+    fun removeSymptom(id: Long) {
+        val list = _symptoms.value.filterNot { it.id == id }
+        prefs.edit().putString(KEY_SYMPTOMS, symptomsToJson(list)).apply()
+        _symptoms.value = list
+    }
+
+    private fun parseSymptoms(json: String): List<Symptom> = runCatching {
+        val arr = JSONArray(json)
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.getJSONObject(i)
+            runCatching {
+                Symptom(
+                    id = o.getLong("id"),
+                    date = LocalDate.parse(o.getString("date")),
+                    time = o.optString("time", ""),
+                    name = o.getString("name"),
+                    intensity = o.optInt("intensity", 1),
+                    note = o.optString("note", ""),
+                )
+            }.getOrNull()
+        }
+    }.getOrDefault(emptyList())
+
+    private fun symptomsToJson(list: List<Symptom>): String {
+        val arr = JSONArray()
+        list.forEach { s ->
+            arr.put(
+                JSONObject()
+                    .put("id", s.id)
+                    .put("date", s.date.toString())
+                    .put("time", s.time)
+                    .put("name", s.name)
+                    .put("intensity", s.intensity)
+                    .put("note", s.note)
+            )
+        }
+        return arr.toString()
+    }
+
     /** Gera o conteúdo do arquivo de backup (medicamentos + histórico). */
     @Synchronized
     fun exportBackup(): String = JSONObject()
@@ -170,6 +247,7 @@ object MedStore {
         .put("nextId", prefs.getInt(KEY_NEXT_ID, 1))
         .put("meds", JSONArray(medsToJson(_meds.value)))
         .put("taken", JSONObject(takenToJson(_taken.value)))
+        .put("symptoms", JSONArray(symptomsToJson(_symptoms.value)))
         .toString(2)
 
     /**
@@ -186,13 +264,16 @@ object MedStore {
         val meds = parseMeds(medsJson, taken)
         require(meds.isNotEmpty() || JSONArray(medsJson).length() == 0) { "Backup inválido" }
         val nextId = maxOf(o.optInt("nextId", 1), (meds.maxOfOrNull { it.id } ?: 0) + 1)
+        val symptoms = parseSymptoms(o.optJSONArray("symptoms")?.toString() ?: "[]")
         val oldIds = _meds.value.map { it.id }
         prefs.edit()
+            .putString(KEY_SYMPTOMS, symptomsToJson(symptoms))
             .putString(KEY_MEDS, medsToJson(meds))
             .putString(KEY_TAKEN, takenToJson(taken))
             .putInt(KEY_NEXT_ID, nextId)
             .apply()
         _taken.value = taken
+        _symptoms.value = symptoms
         _meds.value = meds
         return oldIds
     }
