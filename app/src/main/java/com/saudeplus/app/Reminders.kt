@@ -18,11 +18,13 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 
-/** Agenda e exibe os lembretes diários de cada medicamento. */
+/** Agenda e exibe os lembretes de cada medicamento (diários ou em dias da semana). */
 object Reminders {
     const val CHANNEL_ID = "lembretes"
     const val ACTION_REMIND = "com.saudeplus.app.REMIND"
     const val ACTION_TAKEN = "com.saudeplus.app.TAKEN"
+    const val ACTION_FOLLOW_UP = "com.saudeplus.app.FOLLOW_UP"
+    const val EXTRA_COUNT = "count"
     const val EXTRA_MED_ID = "med_id"
     private const val TEST_ID = 999_999
 
@@ -58,39 +60,14 @@ object Reminders {
         return permissionOk && NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
 
-    /**
-     * Agenda o próximo lembrete no horário exato: hoje, se o horário ainda não passou
-     * (ou é o minuto atual); senão amanhã.
-     */
-    fun schedule(context: Context, med: Medication) {
-        val now = LocalDateTime.now()
-        val today = LocalDateTime.of(LocalDate.now(), LocalTime.of(med.hour, med.minute))
-        val next = when {
-            today.isAfter(now) -> today
-            // Horário no minuto atual: avisa já (ex.: cadastrou para "agora").
-            !today.plusMinutes(1).isBefore(now) -> now.plusSeconds(2)
-            else -> today.plusDays(1)
-        }
-        val millis = next.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        val am = context.getSystemService(AlarmManager::class.java)
-        val pi = remindIntent(context, med.id)
-        try {
-            if (canScheduleExact(context)) {
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pi)
-            } else {
-                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pi)
-            }
-        } catch (e: SecurityException) {
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pi)
-        }
-    }
+    /** Intervalo entre os avisos repetidos quando o medicamento ainda não foi tomado. */
+    const val FOLLOW_UP_MINUTES = 30L
+    /** Quantos avisos extras ("ainda não tomou") são enviados depois do horário. */
+    const val MAX_FOLLOW_UPS = 2
 
-    /** Agenda o lembrete seguinte, sempre para o próximo dia (usado após disparar). */
-    private fun scheduleTomorrow(context: Context, med: Medication) {
-        val next = LocalDateTime.of(LocalDate.now().plusDays(1), LocalTime.of(med.hour, med.minute))
-        val millis = next.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+    private fun setAlarm(context: Context, at: LocalDateTime, pi: PendingIntent) {
+        val millis = at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         val am = context.getSystemService(AlarmManager::class.java)
-        val pi = remindIntent(context, med.id)
         try {
             if (canScheduleExact(context)) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pi)
             else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pi)
@@ -99,18 +76,60 @@ object Reminders {
         }
     }
 
-    internal fun onAlarmFired(context: Context, med: Medication) = scheduleTomorrow(context, med)
+    /**
+     * Agenda o próximo lembrete no horário exato, no próximo dia programado
+     * (hoje, se for dia e o horário ainda não passou ou é o minuto atual).
+     */
+    fun schedule(context: Context, med: Medication, now: LocalDateTime = LocalDateTime.now()) {
+        val time = LocalTime.of(med.hour, med.minute)
+        val todayAt = LocalDateTime.of(now.toLocalDate(), time)
+        val dueToday = med.isDueOn(now.toLocalDate())
+        val next = when {
+            dueToday && todayAt.isAfter(now) -> todayAt
+            // Horário no minuto atual: avisa já (ex.: cadastrou para "agora").
+            dueToday && !todayAt.plusMinutes(1).isBefore(now) -> now.plusSeconds(2)
+            else -> LocalDateTime.of(med.nextDueDate(now.toLocalDate().plusDays(1)), time)
+        }
+        setAlarm(context, next, remindIntent(context, med.id))
+    }
+
+    /** Após disparar, agenda o próximo dia programado (nunca o mesmo dia de novo). */
+    internal fun onAlarmFired(context: Context, med: Medication) {
+        val time = LocalTime.of(med.hour, med.minute)
+        setAlarm(context, LocalDateTime.of(med.nextDueDate(LocalDate.now().plusDays(1)), time), remindIntent(context, med.id))
+    }
+
+    private fun followUpIntent(context: Context, medId: Int, count: Int): PendingIntent =
+        PendingIntent.getBroadcast(
+            context, 200_000 + medId,
+            Intent(context, ReminderReceiver::class.java)
+                .setAction(ACTION_FOLLOW_UP)
+                .putExtra(EXTRA_MED_ID, medId)
+                .putExtra(EXTRA_COUNT, count),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+    /** Agenda um novo aviso daqui a [FOLLOW_UP_MINUTES] caso ainda não tenha tomado. */
+    internal fun scheduleFollowUp(context: Context, medId: Int, count: Int) {
+        setAlarm(context, LocalDateTime.now().plusMinutes(FOLLOW_UP_MINUTES), followUpIntent(context, medId, count))
+    }
+
+    /** Marcou como tomado: some com o aviso e cancela as repetições. */
+    fun onTaken(context: Context, medId: Int) {
+        NotificationManagerCompat.from(context).cancel(medId)
+        context.getSystemService(AlarmManager::class.java).cancel(followUpIntent(context, medId, 0))
+    }
 
     fun cancel(context: Context, medId: Int) {
         context.getSystemService(AlarmManager::class.java).cancel(remindIntent(context, medId))
-        NotificationManagerCompat.from(context).cancel(medId)
+        onTaken(context, medId)
     }
 
     fun scheduleAll(context: Context) {
         MedStore.meds.value.forEach { schedule(context, it) }
     }
 
-    fun showNotification(context: Context, med: Medication, test: Boolean = false) {
+    fun showNotification(context: Context, med: Medication, test: Boolean = false, late: Boolean = false) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
@@ -130,13 +149,19 @@ object Reminders {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val text = buildString {
-            append("Hora de tomar")
+            append(if (late) "Ainda não tomou! Era para tomar" else "Hora de tomar")
             if (med.dose.isNotBlank()) append(" ${med.dose}")
             append(" (${med.timeText})")
         }
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_pill)
-            .setContentTitle(if (test) "Teste: ${med.name}" else med.name)
+            .setContentTitle(
+                when {
+                    test -> "Teste: ${med.name}"
+                    late -> "⚠ ${med.name} atrasado"
+                    else -> med.name
+                }
+            )
             .setContentText(text)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
@@ -155,15 +180,23 @@ class ReminderReceiver : BroadcastReceiver() {
         val med = MedStore.find(medId) ?: return
         when (intent.action) {
             Reminders.ACTION_REMIND -> {
-                if (MedStore.takenAt(med.id) == null) {
-                    Reminders.createChannel(context)
+                if (med.isDueOn(LocalDate.now()) && MedStore.takenAt(med.id) == null) {
                     Reminders.showNotification(context, med)
+                    Reminders.scheduleFollowUp(context, med.id, 1)
                 }
-                Reminders.onAlarmFired(context, med) // próximo dia
+                Reminders.onAlarmFired(context, med) // próximo dia programado
+            }
+            Reminders.ACTION_FOLLOW_UP -> {
+                // Avisa de novo enquanto não marcar como tomado (até MAX_FOLLOW_UPS vezes).
+                val count = intent.getIntExtra(Reminders.EXTRA_COUNT, 1)
+                if (MedStore.takenAt(med.id) == null) {
+                    Reminders.showNotification(context, med, late = true)
+                    if (count < Reminders.MAX_FOLLOW_UPS) Reminders.scheduleFollowUp(context, med.id, count + 1)
+                }
             }
             Reminders.ACTION_TAKEN -> {
                 MedStore.setTaken(med.id, true)
-                NotificationManagerCompat.from(context).cancel(med.id)
+                Reminders.onTaken(context, med.id)
             }
         }
     }

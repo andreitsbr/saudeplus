@@ -7,7 +7,18 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.DayOfWeek
 import java.time.LocalDate
+
+/** Dias da semana no formato java.time (1 = segunda … 7 = domingo). */
+val ALL_DAYS: Set<Int> = (1..7).toSet()
+
+/** Ordem de exibição começando no domingo, como no calendário brasileiro. */
+val WEEK_ORDER: List<Int> = listOf(7, 1, 2, 3, 4, 5, 6)
+
+private val SHORT_DAY = mapOf(1 to "Seg", 2 to "Ter", 3 to "Qua", 4 to "Qui", 5 to "Sex", 6 to "Sáb", 7 to "Dom")
+
+fun dayShort(day: Int): String = SHORT_DAY.getValue(day)
 
 data class Medication(
     val id: Int,
@@ -15,9 +26,38 @@ data class Medication(
     val dose: String,
     val hour: Int,
     val minute: Int,
+    /** Dias da semana em que deve ser tomado (todos = todo dia). */
+    val days: Set<Int> = ALL_DAYS,
+    /** Data a partir da qual o medicamento passou a valer (para o calendário). */
+    val startDate: LocalDate = LocalDate.now(),
 ) {
     val timeText: String get() = "%02d:%02d".format(hour, minute)
+
+    val isDaily: Boolean get() = days.containsAll(ALL_DAYS)
+
+    val daysText: String
+        get() = when {
+            isDaily -> "Todo dia"
+            days == setOf(1, 2, 3, 4, 5) -> "Seg a Sex"
+            days == setOf(6, 7) -> "Fim de semana"
+            else -> WEEK_ORDER.filter { it in days }.joinToString(", ") { dayShort(it) }
+        }
+
+    fun isDueOn(date: LocalDate): Boolean =
+        !date.isBefore(startDate) && date.dayOfWeek.value in days
+
+    /** Próxima data (a partir de [from], inclusive) em que o medicamento deve ser tomado. */
+    fun nextDueDate(from: LocalDate): LocalDate {
+        var d = if (from.isBefore(startDate)) startDate else from
+        repeat(8) {
+            if (d.dayOfWeek.value in days) return d
+            d = d.plusDays(1)
+        }
+        return d
+    }
 }
+
+fun DayOfWeek.short(): String = dayShort(value)
 
 /**
  * Armazenamento simples em SharedPreferences (JSON).
@@ -29,7 +69,8 @@ object MedStore {
     private const val KEY_MEDS = "meds"
     private const val KEY_TAKEN = "taken"
     private const val KEY_NEXT_ID = "next_id"
-    private const val KEEP_DAYS = 90L
+    /** Histórico mantido para o calendário (~13 meses). */
+    private const val KEEP_DAYS = 400L
 
     private lateinit var prefs: SharedPreferences
 
@@ -48,8 +89,15 @@ object MedStore {
 
     @Synchronized
     fun reload() {
-        _meds.value = parseMeds(prefs.getString(KEY_MEDS, "[]") ?: "[]")
-        _taken.value = parseTaken(prefs.getString(KEY_TAKEN, "{}") ?: "{}")
+        val taken = parseTaken(prefs.getString(KEY_TAKEN, "{}") ?: "{}")
+        _taken.value = taken
+        val json = prefs.getString(KEY_MEDS, "[]") ?: "[]"
+        val meds = parseMeds(json, taken)
+        _meds.value = meds
+        // Grava a data de início calculada para medicamentos de versões antigas.
+        if (meds.isNotEmpty() && !json.contains("\"start\"")) {
+            prefs.edit().putString(KEY_MEDS, medsToJson(meds)).apply()
+        }
     }
 
     fun key(medId: Int, date: LocalDate = LocalDate.now()) = "$medId|$date"
@@ -59,13 +107,21 @@ object MedStore {
     fun find(id: Int): Medication? = _meds.value.firstOrNull { it.id == id }
 
     @Synchronized
-    fun add(name: String, dose: String, hour: Int, minute: Int): Medication {
+    fun add(name: String, dose: String, hour: Int, minute: Int, days: Set<Int>): Medication {
         val id = prefs.getInt(KEY_NEXT_ID, 1)
-        val med = Medication(id, name.trim(), dose.trim(), hour, minute)
+        val med = Medication(id, name.trim(), dose.trim(), hour, minute, days.ifEmpty { ALL_DAYS })
         val list = _meds.value + med
         prefs.edit().putInt(KEY_NEXT_ID, id + 1).putString(KEY_MEDS, medsToJson(list)).apply()
         _meds.value = list
         return med
+    }
+
+    @Synchronized
+    fun update(med: Medication) {
+        val fixed = med.copy(name = med.name.trim(), dose = med.dose.trim(), days = med.days.ifEmpty { ALL_DAYS })
+        val list = _meds.value.map { if (it.id == med.id) fixed else it }
+        prefs.edit().putString(KEY_MEDS, medsToJson(list)).apply()
+        _meds.value = list
     }
 
     @Synchronized
@@ -84,7 +140,18 @@ object MedStore {
     fun setTaken(medId: Int, taken: Boolean, date: LocalDate = LocalDate.now()) {
         val cutoff = LocalDate.now().minusDays(KEEP_DAYS)
         val map = _taken.value.toMutableMap()
-        if (taken) map[key(medId, date)] = System.currentTimeMillis() else map.remove(key(medId, date))
+        if (taken) {
+            // Dia passado marcado depois: registra o horário previsto daquele dia.
+            val med = find(medId)
+            val time = if (date == LocalDate.now() || med == null) {
+                System.currentTimeMillis()
+            } else {
+                date.atTime(med.hour, med.minute).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            }
+            map[key(medId, date)] = time
+        } else {
+            map.remove(key(medId, date))
+        }
         // Remove registros antigos para manter o armazenamento pequeno.
         map.keys.removeAll { k ->
             val d = runCatching { LocalDate.parse(k.substringAfter('|')) }.getOrNull()
@@ -94,16 +161,29 @@ object MedStore {
         _taken.value = map
     }
 
-    private fun parseMeds(json: String): List<Medication> = runCatching {
+    private fun parseMeds(json: String, taken: Map<String, Long>): List<Medication> = runCatching {
         val arr = JSONArray(json)
         (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
+            val id = o.getInt("id")
+            val days = o.optJSONArray("days")
+                ?.let { a -> (0 until a.length()).map { a.getInt(it) }.filter { it in 1..7 }.toSet() }
+                ?.ifEmpty { null } ?: ALL_DAYS
+            // Medicamentos de versões antigas não têm data de início: usa o 1º registro.
+            val start = o.optString("start", "").takeIf { it.isNotEmpty() }
+                ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+                ?: taken.keys.filter { it.startsWith("$id|") }
+                    .mapNotNull { runCatching { LocalDate.parse(it.substringAfter('|')) }.getOrNull() }
+                    .minOrNull()
+                ?: LocalDate.now()
             Medication(
-                id = o.getInt("id"),
+                id = id,
                 name = o.getString("name"),
                 dose = o.optString("dose", ""),
                 hour = o.getInt("hour"),
                 minute = o.getInt("minute"),
+                days = days,
+                startDate = start,
             )
         }
     }.getOrDefault(emptyList())
@@ -118,6 +198,8 @@ object MedStore {
                     .put("dose", m.dose)
                     .put("hour", m.hour)
                     .put("minute", m.minute)
+                    .put("days", JSONArray(m.days.sorted()))
+                    .put("start", m.startDate.toString())
             )
         }
         return arr.toString()

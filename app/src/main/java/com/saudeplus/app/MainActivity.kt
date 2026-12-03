@@ -14,7 +14,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -29,10 +32,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
@@ -43,6 +47,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -84,9 +89,9 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private val Green = Color(0xFF2E7D32)
-private val Teal = Color(0xFF00796B)
-private val LateRed = Color(0xFFC62828)
+val Green = Color(0xFF2E7D32)
+val Teal = Color(0xFF00796B)
+val LateRed = Color(0xFFC62828)
 
 class MainActivity : ComponentActivity() {
 
@@ -144,7 +149,10 @@ fun HomeScreen() {
 
     val today = now.toLocalDate()
     val sorted = meds.sortedWith(compareBy({ it.hour }, { it.minute }, { it.name }))
-    val doneCount = sorted.count { taken.containsKey(MedStore.key(it.id, today)) }
+    // Hoje: só os medicamentos programados para este dia da semana.
+    val dueToday = sorted.filter { it.isDueOn(today) }
+    val otherDays = sorted.filterNot { it.isDueOn(today) }
+    val doneCount = dueToday.count { taken.containsKey(MedStore.key(it.id, today)) }
 
     var notifOk by remember { mutableStateOf(Reminders.notificationsEnabled(context)) }
     var exactOk by remember { mutableStateOf(Reminders.canScheduleExact(context)) }
@@ -183,12 +191,22 @@ fun HomeScreen() {
     }
 
     var showAdd by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<Medication?>(null) }
     var toDelete by remember { mutableStateOf<Medication?>(null) }
+    var calendarMedId by remember { mutableStateOf<Int?>(null) }
+    val calendarMed = calendarMedId?.let { id -> meds.firstOrNull { it.id == id } }
 
     val dateText = today.format(DateTimeFormatter.ofPattern("EEEE, d 'de' MMMM", Locale("pt", "BR")))
         .replaceFirstChar { it.uppercase() }
 
-    Scaffold(
+    if (calendarMed != null) {
+        CalendarScreen(
+            med = calendarMed,
+            onBack = { calendarMedId = null },
+            onEdit = { editing = calendarMed },
+            onDelete = { toDelete = calendarMed },
+        )
+    } else Scaffold(
         topBar = {
             TopAppBar(
                 title = {
@@ -276,24 +294,29 @@ fun HomeScreen() {
 
             Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                 Text(
-                    if (doneCount == sorted.size) "Tudo tomado hoje! 🎉"
-                    else "$doneCount de ${sorted.size} tomados hoje",
+                    when {
+                        dueToday.isEmpty() -> "Nenhum medicamento para hoje"
+                        doneCount == dueToday.size -> "Tudo tomado hoje! 🎉"
+                        else -> "$doneCount de ${dueToday.size} tomados hoje"
+                    },
                     fontSize = 18.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
-                Spacer(Modifier.height(8.dp))
-                LinearProgressIndicator(
-                    progress = { doneCount.toFloat() / sorted.size },
-                    modifier = Modifier.fillMaxWidth().height(8.dp),
-                    color = Green,
-                )
+                if (dueToday.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { doneCount.toFloat() / dueToday.size },
+                        modifier = Modifier.fillMaxWidth().height(8.dp),
+                        color = Green,
+                    )
+                }
             }
 
             LazyColumn(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(sorted, key = { it.id }) { med ->
+                items(dueToday, key = { it.id }) { med ->
                     val takenAt = taken[MedStore.key(med.id, today)]
                     val late = takenAt == null && now.toLocalTime() > LocalTime.of(med.hour, med.minute)
                     MedCard(
@@ -303,12 +326,23 @@ fun HomeScreen() {
                         onToggle = {
                             val nowTaken = takenAt == null
                             MedStore.setTaken(med.id, nowTaken, today)
-                            if (nowTaken) {
-                                androidx.core.app.NotificationManagerCompat.from(context).cancel(med.id)
-                            }
+                            if (nowTaken) Reminders.onTaken(context, med.id)
                         },
-                        onDelete = { toDelete = med },
+                        onOpenCalendar = { calendarMedId = med.id },
                     )
+                }
+                if (otherDays.isNotEmpty()) {
+                    item(key = "outros") {
+                        Text(
+                            "Outros dias da semana",
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.Gray,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                    items(otherDays, key = { "o${it.id}" }) { med ->
+                        OtherDayCard(med, today, onOpenCalendar = { calendarMedId = med.id })
+                    }
                 }
             }
         }
@@ -319,12 +353,26 @@ fun HomeScreen() {
     }
 
     if (showAdd) {
-        AddMedDialog(
+        MedDialog(
+            initial = null,
             onDismiss = { showAdd = false },
-            onSave = { name, dose, h, m ->
-                val med = MedStore.add(name, dose, h, m)
+            onSave = { name, dose, h, m, days ->
+                val med = MedStore.add(name, dose, h, m, days)
                 Reminders.schedule(context, med)
                 showAdd = false
+            },
+        )
+    }
+
+    editing?.let { med ->
+        MedDialog(
+            initial = med,
+            onDismiss = { editing = null },
+            onSave = { name, dose, h, m, days ->
+                val updated = med.copy(name = name, dose = dose, hour = h, minute = m, days = days)
+                MedStore.update(updated)
+                Reminders.schedule(context, updated)
+                editing = null
             },
         )
     }
@@ -333,12 +381,13 @@ fun HomeScreen() {
         AlertDialog(
             onDismissRequest = { toDelete = null },
             title = { Text("Excluir ${med.name}?") },
-            text = { Text("O medicamento e seus lembretes serão removidos.") },
+            text = { Text("O medicamento, seus lembretes e o histórico do calendário serão removidos.") },
             confirmButton = {
                 TextButton(onClick = {
                     Reminders.cancel(context, med.id)
                     MedStore.remove(med.id)
                     toDelete = null
+                    calendarMedId = null
                 }) { Text("Excluir", color = LateRed) }
             },
             dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Cancelar") } },
@@ -391,11 +440,11 @@ fun MedCard(
     takenAt: Long?,
     late: Boolean,
     onToggle: () -> Unit,
-    onDelete: () -> Unit,
+    onOpenCalendar: () -> Unit,
 ) {
     val isTaken = takenAt != null
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenCalendar),
         colors = CardDefaults.cardColors(
             containerColor = if (isTaken) Color(0xFFE8F5E9) else Color.White,
         ),
@@ -414,6 +463,7 @@ fun MedCard(
                 )
                 Text(med.name, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 if (med.dose.isNotBlank()) Text(med.dose, color = Color.Gray)
+                if (!med.isDaily) Text(med.daysText, color = Teal, fontSize = 13.sp)
                 when {
                     isTaken -> Text("Tomado às ${formatTime(takenAt!!)}", color = Green, fontSize = 13.sp)
                     late -> Text("Atrasado", color = LateRed, fontSize = 13.sp)
@@ -434,27 +484,64 @@ fun MedCard(
                     Text("Tomei", fontSize = 16.sp)
                 }
             }
-            IconButton(onClick = onDelete) {
-                Icon(Icons.Filled.Delete, contentDescription = "Excluir", tint = Color.Gray, modifier = Modifier.size(22.dp))
+            IconButton(onClick = onOpenCalendar) {
+                Icon(Icons.Filled.DateRange, contentDescription = "Calendário", tint = Teal, modifier = Modifier.size(24.dp))
             }
         }
     }
 }
 
+/** Medicamento que não é tomado hoje (semanal): mostra quando é o próximo. */
 @Composable
-fun AddMedDialog(onDismiss: () -> Unit, onSave: (String, String, Int, Int) -> Unit) {
+fun OtherDayCard(med: Medication, today: java.time.LocalDate, onOpenCalendar: () -> Unit) {
+    val next = med.nextDueDate(today)
+    val nextText = when (next) {
+        today.plusDays(1) -> "amanhã"
+        else -> next.dayOfWeek.short().lowercase() + " (" + next.format(DateTimeFormatter.ofPattern("dd/MM")) + ")"
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenCalendar),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFFECEFF1)),
+    ) {
+        Row(
+            Modifier.padding(start = 16.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("${med.name} · ${med.timeText}", fontWeight = FontWeight.SemiBold)
+                Text("${med.daysText} · próximo: $nextText", color = Color.Gray, fontSize = 13.sp)
+            }
+            IconButton(onClick = onOpenCalendar) {
+                Icon(Icons.Filled.DateRange, contentDescription = "Calendário", tint = Color.Gray)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun MedDialog(
+    initial: Medication?,
+    onDismiss: () -> Unit,
+    onSave: (name: String, dose: String, hour: Int, minute: Int, days: Set<Int>) -> Unit,
+) {
     val context = LocalContext.current
-    var name by remember { mutableStateOf("") }
-    var dose by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf(initial?.name ?: "") }
+    var dose by remember { mutableStateOf(initial?.dose ?: "") }
     val nowTime = remember { LocalTime.now() }
-    var hour by remember { mutableStateOf(nowTime.hour) }
-    var minute by remember { mutableStateOf(nowTime.minute) }
+    var hour by remember { mutableStateOf(initial?.hour ?: nowTime.hour) }
+    var minute by remember { mutableStateOf(initial?.minute ?: nowTime.minute) }
+    var days by remember { mutableStateOf(initial?.days ?: ALL_DAYS) }
+    val daily = days.containsAll(ALL_DAYS)
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Novo medicamento") },
+        title = { Text(if (initial == null) "Novo medicamento" else "Editar medicamento") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -476,6 +563,39 @@ fun AddMedDialog(onDismiss: () -> Unit, onSave: (String, String, Int, Int) -> Un
                 ) {
                     Text("Horário: %02d:%02d".format(hour, minute), fontSize = 16.sp)
                 }
+
+                Text("Frequência", fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = daily,
+                        onClick = { days = ALL_DAYS },
+                        label = { Text("Todo dia") },
+                    )
+                    FilterChip(
+                        selected = !daily,
+                        onClick = {
+                            // Semanal: começa com o dia de hoje marcado.
+                            if (daily) days = setOf(java.time.LocalDate.now().dayOfWeek.value)
+                        },
+                        label = { Text("Dias da semana") },
+                    )
+                }
+                if (!daily) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        WEEK_ORDER.forEach { d ->
+                            FilterChip(
+                                selected = d in days,
+                                onClick = { days = if (d in days) days - d else days + d },
+                                label = { Text(dayShort(d)) },
+                            )
+                        }
+                    }
+                    if (days.isEmpty()) {
+                        Text("Escolha pelo menos um dia.", color = LateRed, fontSize = 12.sp)
+                    }
+                }
                 Text(
                     "Toma mais de uma vez ao dia? Adicione um item para cada horário.",
                     fontSize = 12.sp,
@@ -485,8 +605,8 @@ fun AddMedDialog(onDismiss: () -> Unit, onSave: (String, String, Int, Int) -> Un
         },
         confirmButton = {
             TextButton(
-                onClick = { onSave(name, dose, hour, minute) },
-                enabled = name.isNotBlank(),
+                onClick = { onSave(name, dose, hour, minute, days) },
+                enabled = name.isNotBlank() && days.isNotEmpty(),
             ) { Text("Salvar") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
