@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
@@ -240,7 +241,11 @@ fun HomeScreen() {
     var editing by remember { mutableStateOf<Medication?>(null) }
     var toDelete by remember { mutableStateOf<Medication?>(null) }
     var calendarMedId by remember { mutableStateOf<Int?>(null) }
-    var screen by remember { mutableStateOf<String?>(null) } // "consultas" | "familiar"
+    var screen by remember { mutableStateOf<String?>(null) } // "consultas" | "familiar" | "acompanhamento"
+    var trackingType by remember { mutableStateOf<MeasureType?>(null) }
+    var showRecord by remember { mutableStateOf(false) }
+    var measureType by remember { mutableStateOf<MeasureType?>(null) }
+    val measurements by HealthStore.items.collectAsState()
     var restock by remember { mutableStateOf<Medication?>(null) }
     val appointments by CareStore.appointments.collectAsState()
     var dayDetail by remember { mutableStateOf<java.time.LocalDate?>(null) }
@@ -250,7 +255,13 @@ fun HomeScreen() {
     val dateText = today.format(DateTimeFormatter.ofPattern("EEEE, d 'de' MMMM", Locale("pt", "BR")))
         .replaceFirstChar { it.uppercase() }
 
-    if (screen == "consultas") {
+    if (screen == "acompanhamento") {
+        TrackingScreen(
+            initialType = trackingType,
+            onBack = { screen = null },
+            onAddSymptom = { symptomDate = today },
+        )
+    } else if (screen == "consultas") {
         AppointmentsScreen(onBack = { screen = null })
     } else if (screen == "familiar") {
         CaregiverScreen(onBack = { screen = null })
@@ -276,6 +287,15 @@ fun HomeScreen() {
                         Icon(Icons.Filled.MoreVert, contentDescription = "Menu")
                     }
                     DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Acompanhamento (pressão, glicemia…)") },
+                            leadingIcon = { Icon(Icons.Filled.Favorite, contentDescription = null) },
+                            onClick = {
+                                showMenu = false
+                                trackingType = null
+                                screen = "acompanhamento"
+                            },
+                        )
                         DropdownMenuItem(
                             text = { Text("Consultas e exames") },
                             leadingIcon = { Icon(Icons.Filled.DateRange, contentDescription = null) },
@@ -343,9 +363,9 @@ fun HomeScreen() {
         floatingActionButton = {
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 ExtendedFloatingActionButton(
-                    onClick = { symptomDate = today },
-                    icon = { Icon(Icons.Filled.Warning, contentDescription = null) },
-                    text = { Text("Sintoma") },
+                    onClick = { showRecord = true },
+                    icon = { Icon(Icons.Filled.Favorite, contentDescription = null) },
+                    text = { Text("Registrar") },
                     containerColor = SymptomRed,
                     contentColor = Color.White,
                 )
@@ -414,6 +434,19 @@ fun HomeScreen() {
                     .take(2)
                 items(nextAppts, key = { "consulta${it.id}" }) { a ->
                     AppointmentCard(a, onClick = { screen = "consultas" })
+                }
+
+                // Últimas medições (atalho para o acompanhamento).
+                val latest = MeasureType.entries.mapNotNull { t ->
+                    measurements.filter { it.type == t }.maxByOrNull { it.dateTime }
+                }
+                if (latest.isNotEmpty()) {
+                    item(key = "medicoes") {
+                        LatestMeasurementsCard(latest, onOpen = { t ->
+                            trackingType = t
+                            screen = "acompanhamento"
+                        })
+                    }
                 }
 
                 // Calendário geral: verde = tudo certo, amarelo = esqueceu, vermelho = sintomas.
@@ -502,10 +535,20 @@ fun HomeScreen() {
             taken = taken,
             symptoms = symptoms,
             appointments = appointments.filter { it.dateTime.toLocalDate() == date },
+            measurements = measurements.filter { it.dateTime.toLocalDate() == date },
             onAddSymptom = { symptomDate = date },
             onDismiss = { dayDetail = null },
         )
     }
+
+    if (showRecord) {
+        RecordChooserDialog(
+            onSymptom = { showRecord = false; symptomDate = today },
+            onMeasure = { showRecord = false; measureType = it },
+            onDismiss = { showRecord = false },
+        )
+    }
+    measureType?.let { t -> MeasurementDialog(type = t, onDismiss = { measureType = null }) }
 
     restock?.let { med ->
         RestockDialog(med = meds.firstOrNull { it.id == med.id } ?: med, onDismiss = { restock = null })

@@ -232,6 +232,7 @@ fun DayDetailDialog(
     taken: Map<String, Long>,
     symptoms: List<Symptom>,
     appointments: List<Appointment> = emptyList(),
+    measurements: List<Measurement> = emptyList(),
     onAddSymptom: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -303,7 +304,11 @@ fun DayDetailDialog(
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                listOfNotNull(INTENSITY_LABELS[s.intensity], s.note.ifBlank { null }).joinToString(" · "),
+                                listOfNotNull(
+                                    INTENSITY_LABELS[s.intensity],
+                                    s.relatedMed.ifBlank { null }?.let { "efeito de $it?" },
+                                    s.note.ifBlank { null },
+                                ).joinToString(" · "),
                                 fontSize = 13.sp,
                                 color = Color.Gray,
                             )
@@ -311,6 +316,17 @@ fun DayDetailDialog(
                         IconButton(onClick = { MedStore.removeSymptom(s.id) }) {
                             Icon(Icons.Filled.Close, contentDescription = "Remover sintoma", tint = Color.Gray)
                         }
+                    }
+                }
+                if (measurements.isNotEmpty()) {
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                    Text("Medições", fontWeight = FontWeight.SemiBold)
+                    measurements.sortedBy { it.dateTime }.forEach { m ->
+                        Text(
+                            "${m.dateTime.toLocalTime().toString().take(5)}  ${m.type.emoji} ${m.type.label}: ${m.valueText()}" +
+                                if (m.type != MeasureType.WEIGHT && m.flag() != Flag.OK) " (${m.flag().label})" else "",
+                            fontSize = 14.sp,
+                        )
                     }
                 }
                 if (!date.isAfter(today)) {
@@ -336,6 +352,8 @@ fun SymptomDialog(date: LocalDate, onDismiss: () -> Unit) {
     var other by remember { mutableStateOf("") }
     var intensity by remember { mutableStateOf(1) }
     var note by remember { mutableStateOf("") }
+    var relatedMed by remember { mutableStateOf("") }
+    val medNames = remember { MedStore.meds.value.map { it.name }.distinct() }
     val nowTime = remember { LocalTime.now() }
     var time by remember { mutableStateOf(if (isToday) "%02d:%02d".format(nowTime.hour, nowTime.minute) else "") }
 
@@ -392,6 +410,18 @@ fun SymptomDialog(date: LocalDate, onDismiss: () -> Unit) {
                 ) {
                     Text(if (time.isBlank()) "Horário (opcional)" else "Horário: $time")
                 }
+                if (medNames.isNotEmpty()) {
+                    Text("Pode ser efeito colateral de algum remédio? (opcional)", fontWeight = FontWeight.SemiBold)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        medNames.forEach { n ->
+                            FilterChip(
+                                selected = relatedMed == n,
+                                onClick = { relatedMed = if (relatedMed == n) "" else n },
+                                label = { Text(n) },
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = note,
                     onValueChange = { note = it },
@@ -405,7 +435,7 @@ fun SymptomDialog(date: LocalDate, onDismiss: () -> Unit) {
             TextButton(
                 enabled = names.isNotEmpty(),
                 onClick = {
-                    names.forEach { MedStore.addSymptom(date, time, it, intensity, note) }
+                    names.forEach { MedStore.addSymptom(date, time, it, intensity, note, relatedMed) }
                     android.widget.Toast.makeText(
                         context,
                         if (names.size == 1) "Sintoma registrado" else "${names.size} sintomas registrados",

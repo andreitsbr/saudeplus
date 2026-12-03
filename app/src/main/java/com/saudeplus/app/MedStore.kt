@@ -105,6 +105,8 @@ data class Symptom(
     /** 1 = leve, 2 = moderado, 3 = forte. */
     val intensity: Int,
     val note: String,
+    /** Medicamento suspeito de causar o sintoma (efeito colateral), opcional. */
+    val relatedMed: String = "",
 )
 
 /**
@@ -140,6 +142,7 @@ object MedStore {
         appContext = context.applicationContext
         prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         CareStore.init(appContext)
+        HealthStore.init(appContext)
         reload()
     }
 
@@ -252,11 +255,11 @@ object MedStore {
     }
 
     @Synchronized
-    fun addSymptom(date: LocalDate, time: String, name: String, intensity: Int, note: String) {
+    fun addSymptom(date: LocalDate, time: String, name: String, intensity: Int, note: String, relatedMed: String = "") {
         val cutoff = LocalDate.now().minusDays(KEEP_DAYS)
         // Id único mesmo ao salvar vários sintomas no mesmo milissegundo.
         val id = maxOf(System.currentTimeMillis(), (_symptoms.value.maxOfOrNull { it.id } ?: 0L) + 1)
-        val item = Symptom(id, date, time, name.trim(), intensity.coerceIn(1, 3), note.trim())
+        val item = Symptom(id, date, time, name.trim(), intensity.coerceIn(1, 3), note.trim(), relatedMed.trim())
         val list = (_symptoms.value + item).filterNot { it.date.isBefore(cutoff) }
         prefs.edit().putString(KEY_SYMPTOMS, symptomsToJson(list)).apply()
         _symptoms.value = list
@@ -281,6 +284,7 @@ object MedStore {
                     name = o.getString("name"),
                     intensity = o.optInt("intensity", 1),
                     note = o.optString("note", ""),
+                    relatedMed = o.optString("relatedMed", ""),
                 )
             }.getOrNull()
         }
@@ -297,6 +301,7 @@ object MedStore {
                     .put("name", s.name)
                     .put("intensity", s.intensity)
                     .put("note", s.note)
+                    .put("relatedMed", s.relatedMed)
             )
         }
         return arr.toString()
@@ -313,6 +318,7 @@ object MedStore {
         .put("taken", JSONObject(takenToJson(_taken.value)))
         .put("symptoms", JSONArray(symptomsToJson(_symptoms.value)))
         .put("care", CareStore.exportJson())
+        .put("measurements", HealthStore.exportJson())
         .toString(2)
 
     /**
@@ -341,6 +347,7 @@ object MedStore {
         _symptoms.value = symptoms
         _meds.value = meds
         o.optJSONObject("care")?.let { CareStore.importJson(it) }
+        o.optJSONArray("measurements")?.let { HealthStore.importJson(it) }
         return oldIds
     }
 
