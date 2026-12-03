@@ -102,6 +102,25 @@ val LateRed = Color(0xFFC62828)
 
 class MainActivity : ComponentActivity() {
 
+    companion object {
+        /** Abre uma tela específica ao vir de uma notificação (ex.: "backup"). */
+        const val EXTRA_OPEN = "open"
+    }
+
+    private val openRequest = mutableStateOf<String?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.getStringExtra(EXTRA_OPEN)?.let { openRequest.value = it }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Ao sair do app, faz o backup automático se estiver na hora.
+        val ctx = applicationContext
+        Thread { AutoBackup.runIfDue(ctx) }.start()
+    }
+
     private val askNotifications =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
@@ -110,6 +129,9 @@ class MainActivity : ComponentActivity() {
         MedStore.init(this)
         Reminders.createChannel(this)
         Reminders.scheduleAll(this)
+        AutoBackup.init(this)
+        AutoBackup.schedule(this)
+        openRequest.value = intent.getStringExtra(EXTRA_OPEN)
 
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
@@ -127,7 +149,10 @@ class MainActivity : ComponentActivity() {
                     surface = Color(0xFFF5F7F6),
                 )
             ) {
-                HomeScreen()
+                HomeScreen(
+                    openRequest = openRequest.value,
+                    onOpenHandled = { openRequest.value = null },
+                )
             }
         }
     }
@@ -135,7 +160,7 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen() {
+fun HomeScreen(openRequest: String? = null, onOpenHandled: () -> Unit = {}) {
     val context = LocalContext.current
     val meds by MedStore.meds.collectAsState()
     val taken by MedStore.taken.collectAsState()
@@ -242,6 +267,12 @@ fun HomeScreen() {
     var toDelete by remember { mutableStateOf<Medication?>(null) }
     var calendarMedId by remember { mutableStateOf<Int?>(null) }
     var screen by remember { mutableStateOf<String?>(null) } // "consultas" | "familiar" | "acompanhamento"
+    LaunchedEffect(openRequest) {
+        if (openRequest != null) {
+            screen = openRequest
+            onOpenHandled()
+        }
+    }
     var trackingType by remember { mutableStateOf<MeasureType?>(null) }
     var showRecord by remember { mutableStateOf(false) }
     var measureType by remember { mutableStateOf<MeasureType?>(null) }
@@ -255,7 +286,13 @@ fun HomeScreen() {
     val dateText = today.format(DateTimeFormatter.ofPattern("EEEE, d 'de' MMMM", Locale("pt", "BR")))
         .replaceFirstChar { it.uppercase() }
 
-    if (screen == "acompanhamento") {
+    if (screen == "backup") {
+        BackupScreen(
+            onBack = { screen = null },
+            onManualBackup = { backupLauncher.launch("saudeplus-backup-$today.json") },
+            onRestore = { confirmRestore = true },
+        )
+    } else if (screen == "acompanhamento") {
         TrackingScreen(
             initialType = trackingType,
             onBack = { screen = null },
@@ -313,19 +350,11 @@ fun HomeScreen() {
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("Fazer backup") },
+                            text = { Text("Backup (Google Drive)") },
                             leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
                             onClick = {
                                 showMenu = false
-                                backupLauncher.launch("saudeplus-backup-$today.json")
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Restaurar backup") },
-                            leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) },
-                            onClick = {
-                                showMenu = false
-                                confirmRestore = true
+                                screen = "backup"
                             },
                         )
                         DropdownMenuItem(
@@ -464,7 +493,7 @@ fun HomeScreen() {
                 if (sorted.isEmpty()) {
                     item(key = "vazio") {
                         Text(
-                            "Nenhum medicamento ainda.\nToque em \"Medicamento\" para começar.\n\nTem um backup? Use o menu ⋮ → Restaurar backup.",
+                            "Nenhum medicamento ainda.\nToque em \"Medicamento\" para começar.\n\nTem um backup? Use o menu ⋮ → Backup → Restaurar.",
                             textAlign = TextAlign.Center,
                             fontSize = 16.sp,
                             color = Color.Gray,

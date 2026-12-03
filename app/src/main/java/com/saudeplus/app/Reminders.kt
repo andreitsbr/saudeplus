@@ -360,5 +360,6 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         MedStore.init(context)
         Reminders.scheduleAll(context)
+        AutoBackup.schedule(context)
     }
 }

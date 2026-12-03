@@ -14,7 +14,7 @@ App Android simples e rápido para controlar se o medicamento foi tomado.
 - **Controle de estoque**: informe quantos comprimidos tem e quantos por dose; ao marcar "Tomei" o estoque diminui. O app mostra quantos dias ainda dura e avisa (notificação + faixa na tela) quando faltar 3–15 dias, para comprar ou renovar a receita a tempo. Botão **Repor** para somar uma caixa nova.
 - **Avisar familiar**: menu ⋮ → *Avisar familiar*. Se a dose não for marcada em 30 min a 3 h (configurável), o app envia um SMS automático para o familiar/cuidador. Tem botão de SMS de teste.
 - **Consultas e exames**: menu ⋮ → *Consultas e exames* para guardar retornos, exames e vacinas, com aviso 1 dia antes e 2 horas antes. As próximas aparecem na tela principal e no calendário (ponto azul).
-- **Backup e restauração**: menu ⋮ → *Fazer backup* salva um arquivo `.json` (no celular, Google Drive etc.) com os medicamentos e todo o histórico; *Restaurar backup* recupera tudo, por exemplo depois de desinstalar ou trocar de celular.
+- **Backup automático (Google Drive)**: menu ⋮ → *Backup*. Escolha uma vez o arquivo no Drive e a frequência (diário ou semanal); o app atualiza esse arquivo sozinho (de madrugada e ao sair do app, se estiver na hora) e avisa se falhar. Também há backup manual e *Restaurar backup* para reinstalar ou trocar de celular.
 - **Atualização dentro do app**: o botão ⟳ no topo verifica se há versão nova, baixa e instala. Ao abrir, o app também avisa quando há atualização.
 - Funciona offline, sem conta e sem anúncios. Dados ficam só no celular.
 
