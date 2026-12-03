@@ -49,3 +49,17 @@ jobs:
           body: ${{ github.event.head_commit.message }}
           files: saudeplus.apk
           make_latest: true
+      # Pushes fora da main publicam uma pré-release de teste, com link direto para o APK.
+      # (Pré-releases não aparecem como "latest", então não disparam a atualização no app.)
+      - name: Publicar pré-release de teste
+        if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: teste-${{ github.run_number }}
+          name: Saúde+ teste ${{ github.run_number }}
+          body: |
+            Versão de teste (branch ${{ github.ref_name }}).
+            ${{ github.event.head_commit.message }}
+          files: saudeplus.apk
+          prerelease: true
+          make_latest: false
