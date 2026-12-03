@@ -38,6 +38,9 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -46,6 +49,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -190,6 +195,45 @@ fun HomeScreen() {
         if (latest != null && latest.versionCode > Updater.currentVersionCode(context)) newRelease = latest
     }
 
+    // Backup: salva/abre um arquivo .json escolhido pelo usuário (celular, Drive etc.).
+    var showMenu by remember { mutableStateOf(false) }
+    var confirmRestore by remember { mutableStateOf(false) }
+    val backupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val ok = runCatching {
+            context.contentResolver.openOutputStream(uri, "wt")!!.bufferedWriter().use {
+                it.write(MedStore.exportBackup())
+            }
+        }.isSuccess
+        Toast.makeText(
+            context,
+            if (ok) "Backup salvo com sucesso" else "Não foi possível salvar o backup",
+            Toast.LENGTH_LONG,
+        ).show()
+    }
+    val restoreLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val result = runCatching {
+            val content = context.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
+            val oldIds = MedStore.importBackup(content)
+            oldIds.forEach { Reminders.cancel(context, it) }
+            Reminders.scheduleAll(context)
+            MedStore.meds.value.size
+        }
+        Toast.makeText(
+            context,
+            result.fold(
+                onSuccess = { "Backup restaurado: $it medicamento(s)" },
+                onFailure = { "Arquivo inválido. Escolha um backup do Saúde+." },
+            ),
+            Toast.LENGTH_LONG,
+        ).show()
+    }
+
     var showAdd by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Medication?>(null) }
     var toDelete by remember { mutableStateOf<Medication?>(null) }
@@ -216,20 +260,49 @@ fun HomeScreen() {
                     }
                 },
                 actions = {
-                    IconButton(onClick = { showUpdate = true }) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Verificar atualização")
+                    IconButton(onClick = { showMenu = true }) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = "Menu")
                     }
-                    IconButton(onClick = {
-                        if (!Reminders.notificationsEnabled(context)) {
-                            enableNotifications()
-                        } else {
-                            val sample = sorted.firstOrNull()
-                                ?: Medication(0, "Seu medicamento", "", now.hour, now.minute)
-                            Reminders.showNotification(context, sample, test = true)
-                            Toast.makeText(context, "Notificação de teste enviada", Toast.LENGTH_SHORT).show()
-                        }
-                    }) {
-                        Icon(Icons.Filled.Notifications, contentDescription = "Testar notificação")
+                    DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Fazer backup") },
+                            leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                            onClick = {
+                                showMenu = false
+                                backupLauncher.launch("saudeplus-backup-$today.json")
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Restaurar backup") },
+                            leadingIcon = { Icon(Icons.Filled.Refresh, contentDescription = null) },
+                            onClick = {
+                                showMenu = false
+                                confirmRestore = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Verificar atualização") },
+                            leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
+                            onClick = {
+                                showMenu = false
+                                showUpdate = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Testar notificação") },
+                            leadingIcon = { Icon(Icons.Filled.Notifications, contentDescription = null) },
+                            onClick = {
+                                showMenu = false
+                                if (!Reminders.notificationsEnabled(context)) {
+                                    enableNotifications()
+                                } else {
+                                    val sample = sorted.firstOrNull()
+                                        ?: Medication(0, "Seu medicamento", "", now.hour, now.minute)
+                                    Reminders.showNotification(context, sample, test = true)
+                                    Toast.makeText(context, "Notificação de teste enviada", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                        )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -283,7 +356,7 @@ fun HomeScreen() {
             if (sorted.isEmpty()) {
                 Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                     Text(
-                        "Nenhum medicamento ainda.\nToque em \"Adicionar\" para começar.",
+                        "Nenhum medicamento ainda.\nToque em \"Adicionar\" para começar.\n\nTem um backup? Use o menu ⋮ → Restaurar backup.",
                         textAlign = TextAlign.Center,
                         fontSize = 18.sp,
                         color = Color.Gray,
@@ -374,6 +447,21 @@ fun HomeScreen() {
                 Reminders.schedule(context, updated)
                 editing = null
             },
+        )
+    }
+
+    if (confirmRestore) {
+        AlertDialog(
+            onDismissRequest = { confirmRestore = false },
+            title = { Text("Restaurar backup?") },
+            text = { Text("Os medicamentos e o histórico atuais serão substituídos pelos do arquivo escolhido.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRestore = false
+                    restoreLauncher.launch(arrayOf("application/json", "application/octet-stream", "text/plain"))
+                }) { Text("Escolher arquivo") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRestore = false }) { Text("Cancelar") } },
         )
     }
 

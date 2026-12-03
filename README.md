@@ -9,6 +9,7 @@ App Android simples e rápido para controlar se o medicamento foi tomado.
 - **Atrasados em destaque**: horário fica vermelho quando passou e ainda não foi tomado.
 - **Lembretes**: notificação no horário exato de cada medicamento, com o botão **✓ Tomei** direto na notificação. O ícone de sino no topo envia uma notificação de teste; se as notificações estiverem desativadas, aparece um aviso com o botão **Ativar**.
 - **Reinício automático diário**: cada dia começa com tudo pendente; o registro dos últimos 90 dias fica salvo no aparelho.
+- **Backup e restauração**: menu ⋮ → *Fazer backup* salva um arquivo `.json` (no celular, Google Drive etc.) com os medicamentos e todo o histórico; *Restaurar backup* recupera tudo, por exemplo depois de desinstalar ou trocar de celular.
 - **Atualização dentro do app**: o botão ⟳ no topo verifica se há versão nova, baixa e instala. Ao abrir, o app também avisa quando há atualização.
 - Funciona offline, sem conta e sem anúncios. Dados ficam só no celular.
 

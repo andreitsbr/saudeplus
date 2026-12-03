@@ -161,6 +161,42 @@ object MedStore {
         _taken.value = map
     }
 
+    /** Gera o conteúdo do arquivo de backup (medicamentos + histórico). */
+    @Synchronized
+    fun exportBackup(): String = JSONObject()
+        .put("app", "saudeplus")
+        .put("version", 1)
+        .put("exportedAt", java.time.LocalDateTime.now().toString())
+        .put("nextId", prefs.getInt(KEY_NEXT_ID, 1))
+        .put("meds", JSONArray(medsToJson(_meds.value)))
+        .put("taken", JSONObject(takenToJson(_taken.value)))
+        .toString(2)
+
+    /**
+     * Substitui todos os dados pelos do backup. Lança exceção se o arquivo for inválido
+     * (nesse caso nada é alterado). Retorna os ids antigos, para cancelar seus lembretes.
+     */
+    @Synchronized
+    fun importBackup(content: String): List<Int> {
+        val o = JSONObject(content)
+        require(o.optString("app") == "saudeplus") { "Arquivo não é um backup do Saúde+" }
+        val medsJson = o.getJSONArray("meds").toString()
+        val takenJson = o.optJSONObject("taken")?.toString() ?: "{}"
+        val taken = parseTaken(takenJson)
+        val meds = parseMeds(medsJson, taken)
+        require(meds.isNotEmpty() || JSONArray(medsJson).length() == 0) { "Backup inválido" }
+        val nextId = maxOf(o.optInt("nextId", 1), (meds.maxOfOrNull { it.id } ?: 0) + 1)
+        val oldIds = _meds.value.map { it.id }
+        prefs.edit()
+            .putString(KEY_MEDS, medsToJson(meds))
+            .putString(KEY_TAKEN, takenToJson(taken))
+            .putInt(KEY_NEXT_ID, nextId)
+            .apply()
+        _taken.value = taken
+        _meds.value = meds
+        return oldIds
+    }
+
     private fun parseMeds(json: String, taken: Map<String, Long>): List<Medication> = runCatching {
         val arr = JSONArray(json)
         (0 until arr.length()).map { i ->
