@@ -275,6 +275,7 @@ fun HomeScreen(openRequest: String? = null, onOpenHandled: () -> Unit = {}) {
     }
     var trackingType by remember { mutableStateOf<MeasureType?>(null) }
     var showRecord by remember { mutableStateOf(false) }
+    var showRestoreOffer by remember { mutableStateOf(!AutoBackup.restoreOffered(context)) }
     var measureType by remember { mutableStateOf<MeasureType?>(null) }
     val measurements by HealthStore.items.collectAsState()
     var restock by remember { mutableStateOf<Medication?>(null) }
@@ -493,10 +494,13 @@ fun HomeScreen(openRequest: String? = null, onOpenHandled: () -> Unit = {}) {
                     )
                 }
 
+                if (sorted.isEmpty() && showRestoreOffer) {
+                    item(key = "restaurar-drive") { DriveRestoreOffer(onDismiss = { showRestoreOffer = false }) }
+                }
                 if (sorted.isEmpty()) {
                     item(key = "vazio") {
                         Text(
-                            "Nenhum medicamento ainda.\nToque em \"Medicamento\" para começar.\n\nTem um backup? Use o menu ⋮ → Backup → Restaurar.",
+                            "Nenhum medicamento ainda.\nToque em \"Medicamento\" para começar.\n\nTem um backup? Use o menu ⋮ → Backup → Restaurar do Drive.",
                             textAlign = TextAlign.Center,
                             fontSize = 16.sp,
                             color = Color.Gray,

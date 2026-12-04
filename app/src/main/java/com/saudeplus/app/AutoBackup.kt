@@ -35,7 +35,12 @@ data class AutoBackupState(
     val fileName: String = "",
     val lastSuccess: LocalDateTime? = null,
     val lastError: String? = null,
-)
+    /** true = backup na pasta "Saúde+ Backup" do Google Drive (API do Drive). */
+    val drive: Boolean = false,
+    val lastFileName: String = "",
+) {
+    val configured: Boolean get() = drive || uri != null
+}
 
 /**
  * Backup automático: grava o backup sempre no mesmo arquivo escolhido uma vez
@@ -60,6 +65,8 @@ object AutoBackup {
             fileName = prefs.getString("fileName", "") ?: "",
             lastSuccess = prefs.getString("lastSuccess", null)?.let { runCatching { LocalDateTime.parse(it) }.getOrNull() },
             lastError = prefs.getString("lastError", null),
+            drive = prefs.getBoolean("drive", false),
+            lastFileName = prefs.getString("lastFileName", "") ?: "",
         )
     }
 
@@ -70,6 +77,8 @@ object AutoBackup {
             .putString("fileName", s.fileName)
             .putString("lastSuccess", s.lastSuccess?.toString())
             .putString("lastError", s.lastError)
+            .putBoolean("drive", s.drive)
+            .putString("lastFileName", s.lastFileName)
             .apply()
         _state.value = s
     }
@@ -92,6 +101,39 @@ object AutoBackup {
         schedule(context)
     }
 
+    /** Ativa o backup na pasta do Google Drive (depois de autorizado). */
+    fun enableDrive(context: Context) {
+        init(context)
+        val freq = if (_state.value.frequency == BackupFrequency.OFF) BackupFrequency.DAILY else _state.value.frequency
+        save(_state.value.copy(drive = true, frequency = freq, lastError = null))
+        schedule(context)
+    }
+
+    fun disableDrive(context: Context) {
+        init(context)
+        save(_state.value.copy(drive = false))
+        schedule(context)
+    }
+
+    /** Já perguntamos se quer restaurar do Drive (para não insistir a cada abertura). */
+    fun restoreOffered(context: Context): Boolean {
+        init(context)
+        return prefs.getBoolean("restoreOffered", false)
+    }
+
+    fun setRestoreOffered(context: Context) {
+        init(context)
+        prefs.edit().putBoolean("restoreOffered", true).apply()
+    }
+
+    /** Aplica um backup: troca os dados e refaz os lembretes. Retorna quantos medicamentos ficaram. */
+    fun restoreFromContent(context: Context, content: String): Int {
+        val oldIds = MedStore.importBackup(content)
+        oldIds.forEach { Reminders.cancel(context, it) }
+        Reminders.scheduleAll(context)
+        return MedStore.meds.value.size
+    }
+
     fun setFrequency(context: Context, f: BackupFrequency) {
         init(context)
         save(_state.value.copy(frequency = f))
@@ -102,8 +144,25 @@ object AutoBackup {
     fun runNow(context: Context): Boolean {
         init(context)
         MedStore.init(context)
-        val uri = _state.value.uri ?: return false
         val content = MedStore.exportBackup()
+        if (_state.value.drive) {
+            // Google Drive: novo arquivo com data na pasta "Saúde+ Backup".
+            val token = DriveBackup.tokenSilently(context)
+            val result = if (token == null) {
+                Result.failure(IllegalStateException("reconecte ao Google Drive"))
+            } else {
+                runCatching { DriveBackup.upload(token, content) }
+            }
+            result.onSuccess { name ->
+                save(_state.value.copy(lastSuccess = LocalDateTime.now(), lastError = null, lastFileName = name))
+                NotificationManagerCompat.from(context).cancel(NOTIF_ID)
+            }.onFailure { e ->
+                save(_state.value.copy(lastError = e.message ?: "sem internet?"))
+                notifyFailure(context)
+            }
+            return result.isSuccess
+        }
+        val uri = _state.value.uri ?: return false
         val error = try {
             // "wt" substitui o conteúdo; alguns provedores (como o Drive) só aceitam "w".
             val out = runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
@@ -128,7 +187,7 @@ object AutoBackup {
     fun runIfDue(context: Context) {
         init(context)
         val s = _state.value
-        if (s.frequency == BackupFrequency.OFF || s.uri == null) return
+        if (s.frequency == BackupFrequency.OFF || !s.configured) return
         val last = s.lastSuccess
         val due = last == null || !last.toLocalDate().plusDays(s.frequency.days).isAfter(LocalDate.now())
         if (due) runNow(context)
@@ -146,7 +205,7 @@ object AutoBackup {
         val am = context.getSystemService(AlarmManager::class.java)
         val pi = pendingIntent(context)
         val s = _state.value
-        if (s.frequency == BackupFrequency.OFF || s.uri == null) {
+        if (s.frequency == BackupFrequency.OFF || !s.configured) {
             am.cancel(pi)
             return
         }
@@ -173,7 +232,7 @@ object AutoBackup {
         val n = NotificationCompat.Builder(context, Reminders.CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_pill)
             .setContentTitle("Backup automático falhou")
-            .setContentText("Toque para escolher de novo onde salvar o backup.")
+            .setContentText("Toque para conferir o backup (Google Drive ou arquivo).")
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()
