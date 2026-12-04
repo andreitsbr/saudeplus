@@ -25,11 +25,11 @@ import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 
 /**
- * Backup na pasta "Saúde+ Backup" do Google Drive do usuário (API do Drive, permissão drive.file:
+ * Backup na pasta "saudeplusbkp" do Google Drive do usuário (API do Drive, permissão drive.file:
  * o app só enxerga os arquivos que ele mesmo criou).
  */
 object DriveBackup {
-    const val FOLDER_NAME = "Saúde+ Backup"
+    const val FOLDER_NAME = "saudeplusbkp"
     private const val FOLDER_MIME = "application/vnd.google-apps.folder"
     private const val API = "https://www.googleapis.com/drive/v3/files"
     private const val UPLOAD = "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name"

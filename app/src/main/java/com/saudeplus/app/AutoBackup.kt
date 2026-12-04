@@ -35,7 +35,7 @@ data class AutoBackupState(
     val fileName: String = "",
     val lastSuccess: LocalDateTime? = null,
     val lastError: String? = null,
-    /** true = backup na pasta "Saúde+ Backup" do Google Drive (API do Drive). */
+    /** true = backup na pasta "saudeplusbkp" do Google Drive (API do Drive). */
     val drive: Boolean = false,
     val lastFileName: String = "",
 ) {
@@ -146,7 +146,7 @@ object AutoBackup {
         MedStore.init(context)
         val content = MedStore.exportBackup()
         if (_state.value.drive) {
-            // Google Drive: novo arquivo com data na pasta "Saúde+ Backup".
+            // Google Drive: novo arquivo com data na pasta "saudeplusbkp" (criada se não existir).
             val token = DriveBackup.tokenSilently(context)
             val result = if (token == null) {
                 Result.failure(IllegalStateException("reconecte ao Google Drive"))
