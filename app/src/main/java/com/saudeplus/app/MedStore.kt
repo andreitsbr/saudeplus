@@ -143,6 +143,7 @@ object MedStore {
         prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         CareStore.init(appContext)
         HealthStore.init(appContext)
+        WaterStore.init(appContext)
         reload()
     }
 
@@ -319,6 +320,7 @@ object MedStore {
         .put("symptoms", JSONArray(symptomsToJson(_symptoms.value)))
         .put("care", CareStore.exportJson())
         .put("measurements", HealthStore.exportJson())
+        .put("water", WaterStore.exportJson())
         .toString(2)
 
     /**
@@ -348,6 +350,7 @@ object MedStore {
         _meds.value = meds
         o.optJSONObject("care")?.let { CareStore.importJson(it) }
         o.optJSONArray("measurements")?.let { HealthStore.importJson(it) }
+        o.optJSONObject("water")?.let { WaterStore.importJson(it) }
         return oldIds
     }
 

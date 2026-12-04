@@ -292,6 +292,15 @@ fun DayDetailDialog(
                     Text("Toque num medicamento para marcar/desmarcar.", fontSize = 12.sp, color = Color.Gray)
                 }
 
+                val water = WaterStore.totalOn(date)
+                if (water > 0) {
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                    Text(
+                        "💧 Água: ${fmtWater(water)} de ${fmtWater(WaterStore.settings.value.goalMl)}",
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF0277BD),
+                    )
+                }
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))
                 Text("Sintomas", fontWeight = FontWeight.SemiBold)
                 if (daySymptoms.isEmpty()) Text("Nenhum sintoma registrado.", color = Color.Gray, fontSize = 14.sp)

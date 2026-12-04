@@ -465,6 +465,9 @@ fun HomeScreen(openRequest: String? = null, onOpenHandled: () -> Unit = {}) {
                     AppointmentCard(a, onClick = { screen = "consultas" })
                 }
 
+                // Água: garrafa que enche até a meta do dia.
+                item(key = "agua") { WaterCard(today) }
+
                 // Últimas medições (atalho para o acompanhamento).
                 val latest = MeasureType.entries.mapNotNull { t ->
                     measurements.filter { it.type == t }.maxByOrNull { it.dateTime }
