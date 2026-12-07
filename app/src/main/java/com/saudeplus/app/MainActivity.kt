@@ -133,6 +133,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        DiagLog.log(this, "APP", "App saiu da tela (segundo plano)")
         // Ao sair do app, faz o backup automático se estiver na hora.
         val ctx = applicationContext
         Thread { AutoBackup.runIfDue(ctx) }.start()
@@ -143,7 +144,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DiagLog.init(this)
         MedStore.init(this)
+        DiagLog.log(this, "APP", "App aberto (intent=${intent?.action})\n" + DiagLog.deviceInfo(this).trimEnd())
+        DiagLog.checkMissed(this)
         Reminders.createChannel(this)
         Reminders.scheduleAll(this)
         AutoBackup.init(this)
@@ -270,6 +274,7 @@ fun HomeScreen(
     }
     val restoreFromUri: (Uri) -> Unit = { uri ->
         val result = runCatching {
+            DiagLog.log(context, "RESTAURAR", "Lendo $uri")
             val content = (context.contentResolver.openInputStream(uri)
                 ?: error("não foi possível abrir o arquivo"))
                 .bufferedReader().use { it.readText() }
@@ -284,6 +289,7 @@ fun HomeScreen(
             result.fold(
                 onSuccess = { "Backup restaurado: $it medicamento(s)" },
                 onFailure = {
+                    DiagLog.error(context, "RESTAURAR", "arquivo $uri", it)
                     if (it is org.json.JSONException || it is IllegalArgumentException) {
                         "Este arquivo não é um backup do Saúde+. Escolha o arquivo saudeplus-backup….json."
                     } else {
@@ -341,7 +347,13 @@ fun HomeScreen(
     } else if (screen == "familiar") {
         CaregiverScreen(onBack = { screen = null })
     } else if (screen == "lembretes") {
-        ReminderCheckScreen(onBack = { screen = null }, onEnableNotifications = { enableNotifications() })
+        ReminderCheckScreen(
+            onBack = { screen = null },
+            onEnableNotifications = { enableNotifications() },
+            onOpenLog = { screen = "log" },
+        )
+    } else if (screen == "log") {
+        DiagLogScreen(onBack = { screen = "lembretes" })
     } else if (calendarMed != null) {
         CalendarScreen(
             med = calendarMed,

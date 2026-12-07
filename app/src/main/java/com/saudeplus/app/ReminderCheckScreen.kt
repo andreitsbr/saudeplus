@@ -93,7 +93,7 @@ private fun fmt(millis: Long): String =
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ReminderCheckScreen(onBack: () -> Unit, onEnableNotifications: () -> Unit) {
+fun ReminderCheckScreen(onBack: () -> Unit, onEnableNotifications: () -> Unit, onOpenLog: () -> Unit) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
@@ -129,6 +129,9 @@ fun ReminderCheckScreen(onBack: () -> Unit, onEnableNotifications: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("Deixe todos os itens verdes para o aviso chegar com o app fechado.", fontSize = 15.sp)
+            OutlinedButton(onClick = onOpenLog, modifier = Modifier.fillMaxWidth()) {
+                Text("Ver log de diagnóstico (enviar ao suporte)")
+            }
 
             CheckRow("Notificações liberadas", notifOk, "Ativar") { onEnableNotifications() }
             if (Build.VERSION.SDK_INT >= 31) {

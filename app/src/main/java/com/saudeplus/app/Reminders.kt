@@ -74,9 +74,21 @@ object Reminders {
      * é o único que os celulares com economia de bateria agressiva (Xiaomi, Motorola,
      * Samsung...) não atrasam nem cortam com o app fechado.
      */
-    private fun setAlarm(context: Context, at: LocalDateTime, pi: PendingIntent, alarmClock: Boolean = false) {
+    private fun setAlarm(
+        context: Context,
+        at: LocalDateTime,
+        pi: PendingIntent,
+        alarmClock: Boolean = false,
+        label: String = "alarme",
+    ) {
         val millis = at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         val am = context.getSystemService(AlarmManager::class.java)
+        val exact = canScheduleExact(context)
+        val type = when {
+            alarmClock && exact -> "despertador(setAlarmClock)"
+            exact -> "exato(setExactAndAllowWhileIdle)"
+            else -> "INEXATO(setAndAllowWhileIdle, sem permissão de alarme exato)"
+        }
         try {
             when {
                 alarmClock && canScheduleExact(context) -> {
@@ -90,8 +102,13 @@ object Reminders {
                 canScheduleExact(context) -> am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pi)
                 else -> am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pi)
             }
+            DiagLog.alarmScheduled(context, label, millis, type)
         } catch (e: SecurityException) {
+            DiagLog.error(context, "AGENDA", "$label: sistema recusou $type, usando inexato", e)
             am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pi)
+            DiagLog.alarmScheduled(context, label, millis, "INEXATO(fallback)")
+        } catch (e: Exception) {
+            DiagLog.error(context, "AGENDA", "$label: falha ao agendar", e)
         }
     }
 
@@ -118,7 +135,8 @@ object Reminders {
         )
         val at = LocalDateTime.now().plusSeconds(seconds)
         ReminderTestLog.scheduled(context, at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli())
-        setAlarm(context, at, pi, alarmClock = true)
+        DiagLog.log(context, "TESTE", "Teste de aviso com app fechado pedido")
+        setAlarm(context, at, pi, alarmClock = true, label = "teste")
     }
 
     /**
@@ -135,13 +153,20 @@ object Reminders {
             dueToday && !todayAt.plusMinutes(1).isBefore(now) -> now.plusSeconds(2)
             else -> LocalDateTime.of(med.nextDueDate(now.toLocalDate().plusDays(1)), time)
         }
-        setAlarm(context, next, remindIntent(context, med.id), alarmClock = true)
+        DiagLog.log(
+            context, "LEMBRETE",
+            "${med.name} (#${med.id}) ${med.timeText} dias=${med.daysText}: hoje=$dueToday, próximo=$next",
+        )
+        setAlarm(context, next, remindIntent(context, med.id), alarmClock = true, label = "lembrete:${med.id}")
     }
 
     /** Após disparar, agenda o próximo dia programado (nunca o mesmo dia de novo). */
     internal fun onAlarmFired(context: Context, med: Medication) {
         val time = LocalTime.of(med.hour, med.minute)
-        setAlarm(context, LocalDateTime.of(med.nextDueDate(LocalDate.now().plusDays(1)), time), remindIntent(context, med.id), alarmClock = true)
+        setAlarm(
+            context, LocalDateTime.of(med.nextDueDate(LocalDate.now().plusDays(1)), time),
+            remindIntent(context, med.id), alarmClock = true, label = "lembrete:${med.id}",
+        )
     }
 
     private fun followUpIntent(context: Context, medId: Int, count: Int): PendingIntent =
@@ -156,7 +181,7 @@ object Reminders {
 
     /** Agenda um novo aviso daqui a [FOLLOW_UP_MINUTES] caso ainda não tenha tomado. */
     internal fun scheduleFollowUp(context: Context, medId: Int, count: Int) {
-        setAlarm(context, LocalDateTime.now().plusMinutes(FOLLOW_UP_MINUTES), followUpIntent(context, medId, count), alarmClock = true)
+        setAlarm(context, LocalDateTime.now().plusMinutes(FOLLOW_UP_MINUTES), followUpIntent(context, medId, count), alarmClock = true, label = "repeticao:$medId")
     }
 
     /** Marcou como tomado: some com o aviso e cancela as repetições e o aviso ao familiar. */
@@ -182,7 +207,7 @@ object Reminders {
     internal fun scheduleCaregiverAlert(context: Context, med: Medication) {
         val c = CareStore.caregiver.value
         if (!c.enabled || c.phone.isBlank()) return
-        setAlarm(context, LocalDateTime.now().plusMinutes(c.delayMinutes.toLong()), caregiverIntent(context, med.id))
+        setAlarm(context, LocalDateTime.now().plusMinutes(c.delayMinutes.toLong()), caregiverIntent(context, med.id), label = "familiar:${med.id}")
     }
 
     fun canSendSms(context: Context): Boolean =
@@ -260,7 +285,7 @@ object Reminders {
     fun scheduleAppointment(context: Context, appt: Appointment) {
         val now = LocalDateTime.now()
         listOf(0 to appt.dateTime.minusDays(1), 1 to appt.dateTime.minusHours(2)).forEach { (stage, at) ->
-            if (at.isAfter(now)) setAlarm(context, at, appointmentIntent(context, appt.id, stage))
+            if (at.isAfter(now)) setAlarm(context, at, appointmentIntent(context, appt.id, stage), label = "consulta:${appt.id}:$stage")
         }
     }
 
@@ -311,11 +336,19 @@ object Reminders {
     }
 
     fun showNotification(context: Context, med: Medication, test: Boolean = false, late: Boolean = false) {
+        val what = "${if (test) "teste" else if (late) "atraso" else "lembrete"} ${med.name}"
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
-        ) return
+        ) {
+            DiagLog.log(context, "NOTIF", "BLOQUEADA $what: sem permissão de notificação")
+            return
+        }
         createChannel(context)
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+            DiagLog.log(context, "NOTIF", "BLOQUEADA $what: notificações do app desativadas nas configurações")
+        }
+        if (!channelEnabled(context)) DiagLog.log(context, "NOTIF", "BLOQUEADA $what: canal 'Lembretes' desativado")
 
         val openApp = PendingIntent.getActivity(
             context, med.id,
@@ -350,14 +383,33 @@ object Reminders {
             .setAutoCancel(true)
         // No teste o botão "Tomei" não aparece, para não marcar o remédio sem querer.
         if (!test) builder.addAction(0, "✓ Tomei", takenAction)
-        NotificationManagerCompat.from(context).notify(if (test) TEST_ID else med.id, builder.build())
+        try {
+            NotificationManagerCompat.from(context).notify(if (test) TEST_ID else med.id, builder.build())
+            val ch = context.getSystemService(NotificationManager::class.java).getNotificationChannel(CHANNEL_ID)
+            DiagLog.log(context, "NOTIF", "Enviada $what (canal importância ${ch?.importance})")
+        } catch (e: Exception) {
+            DiagLog.error(context, "NOTIF", "falha ao mostrar $what", e)
+        }
     }
 }
 
 class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        DiagLog.log(
+            context, "RECEIVER",
+            "action=${intent.action?.substringAfterLast('.')} med=${intent.getIntExtra(Reminders.EXTRA_MED_ID, -1)}",
+        )
+        try {
+            handle(context, intent)
+        } catch (e: Exception) {
+            DiagLog.error(context, "RECEIVER", "falha ao tratar ${intent.action}", e)
+        }
+    }
+
+    private fun handle(context: Context, intent: Intent) {
         MedStore.init(context)
         if (intent.action == Reminders.ACTION_TEST) {
+            DiagLog.alarmFired(context, "teste")
             val name = intent.getStringExtra(Reminders.EXTRA_NAME) ?: "Seu medicamento"
             val now = java.time.LocalTime.now()
             Reminders.showNotification(context, Medication(0, name, "", now.hour, now.minute), test = true)
@@ -366,15 +418,24 @@ class ReminderReceiver : BroadcastReceiver() {
         }
         if (intent.action == Reminders.ACTION_APPOINTMENT) {
             val id = intent.getIntExtra(Reminders.EXTRA_APPT_ID, -1)
+            DiagLog.alarmFired(context, "consulta:$id:${intent.getIntExtra(Reminders.EXTRA_STAGE, 0)}")
             val appt = CareStore.appointments.value.firstOrNull { it.id == id } ?: return
             Reminders.showAppointment(context, appt, intent.getIntExtra(Reminders.EXTRA_STAGE, 0))
             return
         }
         val medId = intent.getIntExtra(Reminders.EXTRA_MED_ID, -1)
-        val med = MedStore.find(medId) ?: return
+        val med = MedStore.find(medId)
+        if (med == null) {
+            DiagLog.log(context, "RECEIVER", "medicamento #$medId não existe mais (ignorado)")
+            return
+        }
         when (intent.action) {
             Reminders.ACTION_REMIND -> {
-                if (med.isDueOn(LocalDate.now()) && MedStore.takenAt(med.id) == null) {
+                DiagLog.alarmFired(context, "lembrete:${med.id}")
+                val due = med.isDueOn(LocalDate.now())
+                val taken = MedStore.takenAt(med.id) != null
+                if (!due || taken) DiagLog.log(context, "LEMBRETE", "${med.name}: sem aviso (dia programado=$due, já tomado=$taken)")
+                if (due && !taken) {
                     Reminders.showNotification(context, med)
                     Reminders.scheduleFollowUp(context, med.id, 1)
                     Reminders.scheduleCaregiverAlert(context, med)
@@ -384,6 +445,7 @@ class ReminderReceiver : BroadcastReceiver() {
             Reminders.ACTION_FOLLOW_UP -> {
                 // Avisa de novo enquanto não marcar como tomado (até MAX_FOLLOW_UPS vezes).
                 val count = intent.getIntExtra(Reminders.EXTRA_COUNT, 1)
+                DiagLog.alarmFired(context, "repeticao:${med.id}")
                 if (MedStore.takenAt(med.id) == null) {
                     Reminders.showNotification(context, med, late = true)
                     if (count < Reminders.MAX_FOLLOW_UPS) Reminders.scheduleFollowUp(context, med.id, count + 1)
@@ -391,11 +453,14 @@ class ReminderReceiver : BroadcastReceiver() {
             }
             Reminders.ACTION_CAREGIVER -> {
                 // Dose ainda não marcada depois do prazo: avisa o familiar por SMS.
+                DiagLog.alarmFired(context, "familiar:${med.id}")
                 if (MedStore.takenAt(med.id) == null) {
-                    Reminders.sendCaregiverSms(context, Reminders.caregiverMessage(med))
+                    val ok = Reminders.sendCaregiverSms(context, Reminders.caregiverMessage(med))
+                    DiagLog.log(context, "FAMILIAR", "SMS para familiar sobre ${med.name}: ${if (ok) "enviado" else "FALHOU"}")
                 }
             }
             Reminders.ACTION_TAKEN -> {
+                DiagLog.log(context, "TOMADO", "${med.name} marcado pela notificação")
                 MedStore.setTaken(med.id, true)
                 Reminders.onTaken(context, med.id)
             }
@@ -406,6 +471,7 @@ class ReminderReceiver : BroadcastReceiver() {
 /** Reagenda tudo após reiniciar, atualizar o app, mudar a hora ou liberar alarmes exatos. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        DiagLog.log(context, "SISTEMA", "Evento ${intent.action?.substringAfterLast('.')}: reagendando tudo")
         MedStore.init(context)
         Reminders.scheduleAll(context)
         AutoBackup.schedule(context)

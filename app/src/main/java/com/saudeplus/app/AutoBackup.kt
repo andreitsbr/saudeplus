@@ -145,6 +145,7 @@ object AutoBackup {
         init(context)
         MedStore.init(context)
         val content = MedStore.exportBackup()
+        DiagLog.log(context, "BACKUP", "Iniciando backup (drive=${_state.value.drive}, arquivo=${_state.value.uri != null}, ${content.length} bytes)")
         if (_state.value.drive) {
             // Google Drive: novo arquivo com data na pasta "saudeplusbkp" (criada se não existir).
             val token = DriveBackup.tokenSilently(context)
@@ -153,6 +154,8 @@ object AutoBackup {
             } else {
                 runCatching { DriveBackup.upload(token, content) }
             }
+            result.onSuccess { DiagLog.log(context, "BACKUP", "Drive OK: $it") }
+                .onFailure { DiagLog.error(context, "BACKUP", "Drive falhou", it) }
             result.onSuccess { name ->
                 save(_state.value.copy(lastSuccess = LocalDateTime.now(), lastError = null, lastFileName = name))
                 NotificationManagerCompat.from(context).cancel(NOTIF_ID)
@@ -173,6 +176,7 @@ object AutoBackup {
         } catch (e: Exception) {
             e.message ?: e.javaClass.simpleName
         }
+        DiagLog.log(context, "BACKUP", if (error == null) "Arquivo OK" else "Arquivo FALHOU: $error")
         if (error == null) {
             save(_state.value.copy(lastSuccess = LocalDateTime.now(), lastError = null))
             NotificationManagerCompat.from(context).cancel(NOTIF_ID)

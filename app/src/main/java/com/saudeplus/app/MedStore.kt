@@ -177,6 +177,7 @@ object MedStore {
             dose = template.dose.trim(),
             days = template.days.ifEmpty { ALL_DAYS },
         )
+        DiagLog.log(appContext, "MED", "Novo #$id ${med.name} ${med.timeText} dias=${med.daysText} início=${med.startDate}")
         val list = _meds.value + med
         prefs.edit().putInt(KEY_NEXT_ID, id + 1).putString(KEY_MEDS, medsToJson(list)).apply()
         _meds.value = list
@@ -185,6 +186,7 @@ object MedStore {
 
     @Synchronized
     fun update(med: Medication) {
+        DiagLog.log(appContext, "MED", "Editado #${med.id} ${med.name} ${med.timeText} dias=${med.daysText}")
         val fixed = med.copy(name = med.name.trim(), dose = med.dose.trim(), days = med.days.ifEmpty { ALL_DAYS })
         val list = _meds.value.map { if (it.id == med.id) fixed else it }
         prefs.edit().putString(KEY_MEDS, medsToJson(list)).apply()
@@ -193,6 +195,7 @@ object MedStore {
 
     @Synchronized
     fun remove(id: Int) {
+        DiagLog.log(appContext, "MED", "Excluído #$id ${find(id)?.name}")
         val list = _meds.value.filterNot { it.id == id }
         val taken = _taken.value.filterKeys { !it.startsWith("$id|") }
         prefs.edit()
@@ -218,6 +221,7 @@ object MedStore {
 
     @Synchronized
     fun setTaken(medId: Int, taken: Boolean, date: LocalDate = LocalDate.now()) {
+        DiagLog.log(appContext, "TOMADO", "#$medId ${find(medId)?.name} em $date: ${if (taken) "tomado" else "desmarcado"}")
         val cutoff = LocalDate.now().minusDays(KEEP_DAYS)
         val map = _taken.value.toMutableMap()
         val wasTaken = map.containsKey(key(medId, date))

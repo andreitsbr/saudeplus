@@ -44,8 +44,11 @@ object DriveBackup {
     /** Token sem mostrar tela (só funciona depois que o usuário já autorizou). Chamar fora da thread principal. */
     fun tokenSilently(context: Context): String? = runCatching {
         val r = Tasks.await(Identity.getAuthorizationClient(context).authorize(request()), 30, TimeUnit.SECONDS)
-        if (r.hasResolution()) null else r.accessToken
-    }.getOrNull()
+        if (r.hasResolution()) {
+            DiagLog.log(context, "DRIVE", "Token silencioso: precisa autorizar de novo (resolution)")
+            null
+        } else r.accessToken
+    }.onFailure { DiagLog.error(context, "DRIVE", "token silencioso", it) }.getOrNull()
 
     data class RemoteBackup(val id: String, val name: String, val modified: LocalDateTime)
 
@@ -67,7 +70,7 @@ object DriveBackup {
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
-            if (code !in 200..299) error("Drive respondeu $code")
+            if (code !in 200..299) error("Drive respondeu $code: ${text.take(300)}")
             return text
         } finally {
             conn.disconnect()
@@ -140,16 +143,20 @@ fun rememberDriveAuth(): ((String?) -> Unit) -> Unit {
     val context = LocalContext.current
     var pending by remember { mutableStateOf<((String?) -> Unit)?>(null) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+        DiagLog.log(context, "DRIVE", "Tela de autorização do Google voltou: resultCode=${res.resultCode}")
         val token = runCatching {
             Identity.getAuthorizationClient(context).getAuthorizationResultFromIntent(res.data).accessToken
-        }.getOrNull()
+        }.onFailure { DiagLog.error(context, "DRIVE", "resultado da autorização", it) }.getOrNull()
+        DiagLog.log(context, "DRIVE", "Token ${if (token != null) "recebido" else "NÃO recebido"}")
         pending?.invoke(token)
         pending = null
     }
     return remember(launcher) {
         val authorize: ((String?) -> Unit) -> Unit = { action ->
+            DiagLog.log(context, "DRIVE", "Pedindo autorização ao Google (pacote ${context.packageName})")
             Identity.getAuthorizationClient(context).authorize(DriveBackup.request())
                 .addOnSuccessListener { r ->
+                    DiagLog.log(context, "DRIVE", "authorize ok: precisa tela=${r.hasResolution()} token=${r.accessToken != null}")
                     val pi = r.pendingIntent
                     if (r.hasResolution() && pi != null) {
                         pending = action
@@ -158,7 +165,11 @@ fun rememberDriveAuth(): ((String?) -> Unit) -> Unit {
                         action(r.accessToken)
                     }
                 }
-                .addOnFailureListener { action(null) }
+                .addOnFailureListener { e ->
+                    val code = (e as? com.google.android.gms.common.api.ApiException)?.statusCode
+                    DiagLog.error(context, "DRIVE", "authorize falhou (statusCode=$code)", e)
+                    action(null)
+                }
         }
         authorize
     }
