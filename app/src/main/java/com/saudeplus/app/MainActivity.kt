@@ -248,7 +248,10 @@ fun HomeScreen(openRequest: String? = null, onOpenHandled: () -> Unit = {}) {
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         val result = runCatching {
-            val content = context.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
+            val content = (context.contentResolver.openInputStream(uri)
+                ?: error("não foi possível abrir o arquivo"))
+                .bufferedReader().use { it.readText() }
+                .removePrefix("\uFEFF")
             val oldIds = MedStore.importBackup(content)
             oldIds.forEach { Reminders.cancel(context, it) }
             Reminders.scheduleAll(context)
@@ -258,7 +261,13 @@ fun HomeScreen(openRequest: String? = null, onOpenHandled: () -> Unit = {}) {
             context,
             result.fold(
                 onSuccess = { "Backup restaurado: $it medicamento(s)" },
-                onFailure = { "Arquivo inválido. Escolha um backup do Saúde+." },
+                onFailure = {
+                    if (it is org.json.JSONException || it is IllegalArgumentException) {
+                        "Este arquivo não é um backup do Saúde+. Escolha o arquivo saudeplus-backup….json."
+                    } else {
+                        "Não foi possível abrir o arquivo: ${it.message ?: it.javaClass.simpleName}"
+                    }
+                },
             ),
             Toast.LENGTH_LONG,
         ).show()
@@ -662,11 +671,11 @@ fun HomeScreen(openRequest: String? = null, onOpenHandled: () -> Unit = {}) {
         AlertDialog(
             onDismissRequest = { confirmRestore = false },
             title = { Text("Restaurar backup?") },
-            text = { Text("Os medicamentos e o histórico atuais serão substituídos pelos do arquivo escolhido.") },
+            text = { Text("Os medicamentos e o histórico atuais serão substituídos pelos do arquivo escolhido.\n\nBackup no Google Drive: na tela que abrir, toque em ☰ (canto de cima) e escolha \"Drive\". Depois abra a pasta onde salvou e toque no arquivo saudeplus-backup….json.") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmRestore = false
-                    restoreLauncher.launch(arrayOf("application/json", "application/octet-stream", "text/plain"))
+                    restoreLauncher.launch(arrayOf("*/*"))
                 }) { Text("Escolher arquivo") }
             },
             dismissButton = { TextButton(onClick = { confirmRestore = false }) { Text("Cancelar") } },
