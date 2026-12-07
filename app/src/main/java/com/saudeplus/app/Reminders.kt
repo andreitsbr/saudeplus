@@ -118,6 +118,16 @@ object Reminders {
         return ch == null || ch.importance != NotificationManager.IMPORTANCE_NONE
     }
 
+    /** true se o usuário colocou o app em "Restrito" (bateria) — o sistema bloqueia alarmes e avisos. */
+    fun backgroundRestricted(context: Context): Boolean =
+        Build.VERSION.SDK_INT >= 28 &&
+            context.getSystemService(android.app.ActivityManager::class.java).isBackgroundRestricted
+
+    /** Tudo o que o lembrete precisa para funcionar com o app fechado. */
+    fun allPermissionsOk(context: Context): Boolean =
+        notificationsEnabled(context) && channelEnabled(context) && canScheduleExact(context) &&
+            ignoringBatteryOptimizations(context) && !backgroundRestricted(context)
+
     /** true se o sistema não restringe o app em segundo plano (economia de bateria). */
     fun ignoringBatteryOptimizations(context: Context): Boolean =
         context.getSystemService(android.os.PowerManager::class.java)
@@ -379,6 +389,7 @@ object Reminders {
             .setContentText(text)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC) // aparece na tela de bloqueio
             .setContentIntent(openApp)
             .setAutoCancel(true)
         // No teste o botão "Tomei" não aparece, para não marcar o remédio sem querer.

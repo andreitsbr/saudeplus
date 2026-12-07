@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -31,6 +32,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +59,10 @@ object ReminderTestLog {
 
     fun fired(c: Context, shown: Boolean) =
         prefs(c).edit().putLong("fired", System.currentTimeMillis()).putBoolean("shown", shown).commit()
+
+    /** Xiaomi: o app não consegue ler o "Início automático"; o usuário confirma que ativou. */
+    fun autostartConfirmed(c: Context) = prefs(c).getBoolean("autostart_ok", false)
+    fun setAutostartConfirmed(c: Context, ok: Boolean) = prefs(c).edit().putBoolean("autostart_ok", ok).apply()
 
     fun scheduledAt(c: Context) = prefs(c).getLong("scheduled", 0L)
     fun firedAt(c: Context) = prefs(c).getLong("fired", 0L)
@@ -105,6 +112,16 @@ fun ReminderCheckScreen(onBack: () -> Unit, onEnableNotifications: () -> Unit, o
     val notifOk = remember(tick) { Reminders.notificationsEnabled(context) }
     val exactOk = remember(tick) { Reminders.canScheduleExact(context) }
     val batteryOk = remember(tick) { Reminders.ignoringBatteryOptimizations(context) }
+    val channelOk = remember(tick) { Reminders.channelEnabled(context) }
+    val restricted = remember(tick) { Reminders.backgroundRestricted(context) }
+    var autostartOk by remember(tick) { mutableStateOf(ReminderTestLog.autostartConfirmed(context)) }
+    LaunchedEffect(tick) {
+        DiagLog.log(
+            context, "PERMISSOES",
+            "notif=$notifOk canal=$channelOk exato=$exactOk bateriaLivre=$batteryOk restrito=$restricted " +
+                "xiaomi=$isXiaomi inicioAutoConfirmado=${ReminderTestLog.autostartConfirmed(context)}",
+        )
+    }
     val scheduled = remember(tick) { ReminderTestLog.scheduledAt(context) }
     val fired = remember(tick) { ReminderTestLog.firedAt(context) }
     val shown = remember(tick) { ReminderTestLog.wasShown(context) }
@@ -141,6 +158,14 @@ fun ReminderCheckScreen(onBack: () -> Unit, onEnableNotifications: () -> Unit, o
                     )
                 }
             }
+            CheckRow("Canal \"Lembretes de medicamentos\" ativo", channelOk, "Ativar") {
+                context.startActivity(
+                    Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        .putExtra(Settings.EXTRA_CHANNEL_ID, Reminders.CHANNEL_ID)
+                )
+            }
+            CheckRow("App não está \"Restrito\" em segundo plano", !restricted, "Corrigir") { openAppDetails(context) }
             CheckRow("Sem restrição de bateria", batteryOk, "Liberar") {
                 runCatching {
                     context.startActivity(
@@ -160,6 +185,17 @@ fun ReminderCheckScreen(onBack: () -> Unit, onEnableNotifications: () -> Unit, o
                         )
                         Button(onClick = { openAutostart(context) }, modifier = Modifier.fillMaxWidth()) {
                             Text("Abrir Início automático")
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = autostartOk,
+                                onCheckedChange = {
+                                    autostartOk = it
+                                    ReminderTestLog.setAutostartConfirmed(context, it)
+                                    DiagLog.log(context, "PERMISSOES", "Usuário confirmou Início automático=$it")
+                                },
+                            )
+                            Text("Já ativei o Início automático", fontSize = 14.sp)
                         }
                         Text(
                             "Na tela do app, em Economia de bateria escolha \"Sem restrições\" e, em Notificações, " +

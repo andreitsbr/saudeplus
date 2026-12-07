@@ -316,6 +316,14 @@ fun HomeScreen(
             onOpenHandled()
         }
     }
+    // Na abertura: se faltar alguma permissão (ou, na Xiaomi, o Início automático), abre a verificação.
+    LaunchedEffect(Unit) {
+        val xiaomiPending = isXiaomi && !ReminderTestLog.autostartConfirmed(context)
+        if (openRequest == null && importUri == null && (!Reminders.allPermissionsOk(context) || xiaomiPending)) {
+            DiagLog.log(context, "PERMISSOES", "Faltam permissões na abertura: abrindo Verificar lembretes")
+            screen = "lembretes"
+        }
+    }
     var trackingType by remember { mutableStateOf<MeasureType?>(null) }
     var showRecord by remember { mutableStateOf(false) }
     var showRestoreOffer by remember { mutableStateOf(!AutoBackup.restoreOffered(context)) }
