@@ -260,7 +260,7 @@ fun DriveRestoreConfirm(token: String, backup: DriveBackup.RemoteBackup, onDone:
 
 /** Card mostrado quando o app está vazio: procura backup no Drive e oferece restaurar. */
 @Composable
-fun DriveRestoreOffer(onDismiss: () -> Unit) {
+fun DriveRestoreOffer(onDismiss: () -> Unit, onPickFile: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val driveAuth = rememberDriveAuth()
@@ -270,7 +270,11 @@ fun DriveRestoreOffer(onDismiss: () -> Unit) {
     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFE3F2FD))) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Já usou o Saúde+ antes?", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-            Text("Procure seu backup na pasta \"${DriveBackup.FOLDER_NAME}\" do Google Drive e restaure tudo.", fontSize = 14.sp)
+            Text(
+                "Procure seu backup na pasta \"${DriveBackup.FOLDER_NAME}\" do Google Drive e restaure tudo. " +
+                    "Ou, no app do Google Drive, toque nos ⋮ do arquivo → Abrir com → Saúde+.",
+                fontSize = 14.sp,
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     enabled = !searching,
@@ -278,7 +282,13 @@ fun DriveRestoreOffer(onDismiss: () -> Unit) {
                     onClick = {
                         driveAuth auth@{ token ->
                             if (token == null) {
-                                Toast.makeText(context, "Não foi possível conectar ao Google Drive", Toast.LENGTH_LONG).show()
+                                // Login do Google indisponível: abre o seletor de arquivos (Drive incluso).
+                                Toast.makeText(
+                                    context,
+                                    "Não deu para entrar no Google Drive. Escolha o arquivo do backup: ☰ → Drive.",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                                onPickFile()
                                 return@auth
                             }
                             searching = true
@@ -296,6 +306,9 @@ fun DriveRestoreOffer(onDismiss: () -> Unit) {
                         }
                     },
                 ) { Text(if (searching) "Procurando…" else "Restaurar do Google Drive") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onPickFile) { Text("Escolher arquivo") }
                 TextButton(onClick = {
                     AutoBackup.setRestoreOffered(context)
                     onDismiss()

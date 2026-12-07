@@ -108,10 +108,27 @@ class MainActivity : ComponentActivity() {
     }
 
     private val openRequest = mutableStateOf<String?>(null)
+    /** Arquivo de backup recebido por "Abrir com" ou "Compartilhar" (ex.: do app do Google Drive). */
+    private val importUri = mutableStateOf<Uri?>(null)
+
+    private fun readIncoming(intent: Intent?) {
+        val uri = when (intent?.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+            else -> null
+        }
+        if (uri != null) importUri.value = uri
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         intent.getStringExtra(EXTRA_OPEN)?.let { openRequest.value = it }
+        readIncoming(intent)
     }
 
     override fun onStop() {
@@ -132,6 +149,7 @@ class MainActivity : ComponentActivity() {
         AutoBackup.init(this)
         AutoBackup.schedule(this)
         openRequest.value = intent.getStringExtra(EXTRA_OPEN)
+        readIncoming(intent)
 
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
@@ -152,6 +170,8 @@ class MainActivity : ComponentActivity() {
                 HomeScreen(
                     openRequest = openRequest.value,
                     onOpenHandled = { openRequest.value = null },
+                    importUri = importUri.value,
+                    onImportHandled = { importUri.value = null },
                 )
             }
         }
@@ -160,7 +180,12 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(openRequest: String? = null, onOpenHandled: () -> Unit = {}) {
+fun HomeScreen(
+    openRequest: String? = null,
+    onOpenHandled: () -> Unit = {},
+    importUri: Uri? = null,
+    onImportHandled: () -> Unit = {},
+) {
     val context = LocalContext.current
     val meds by MedStore.meds.collectAsState()
     val taken by MedStore.taken.collectAsState()
@@ -243,10 +268,7 @@ fun HomeScreen(openRequest: String? = null, onOpenHandled: () -> Unit = {}) {
             Toast.LENGTH_LONG,
         ).show()
     }
-    val restoreLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    val restoreFromUri: (Uri) -> Unit = { uri ->
         val result = runCatching {
             val content = (context.contentResolver.openInputStream(uri)
                 ?: error("não foi possível abrir o arquivo"))
@@ -271,7 +293,11 @@ fun HomeScreen(openRequest: String? = null, onOpenHandled: () -> Unit = {}) {
             ),
             Toast.LENGTH_LONG,
         ).show()
+        if (result.isSuccess) AutoBackup.setRestoreOffered(context)
     }
+    val restoreLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) restoreFromUri(uri) }
 
     var showAdd by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Medication?>(null) }
@@ -540,12 +566,15 @@ fun HomeScreen(openRequest: String? = null, onOpenHandled: () -> Unit = {}) {
                 }
 
                 if (sorted.isEmpty() && showRestoreOffer) {
-                    item(key = "restaurar-drive") { DriveRestoreOffer(onDismiss = { showRestoreOffer = false }) }
+                    item(key = "restaurar-drive") { DriveRestoreOffer(
+                            onDismiss = { showRestoreOffer = false },
+                            onPickFile = { restoreLauncher.launch(arrayOf("*/*")) },
+                        ) }
                 }
                 if (sorted.isEmpty()) {
                     item(key = "vazio") {
                         Text(
-                            "Nenhum medicamento ainda.\nToque em \"Medicamento\" para começar.\n\nTem um backup? Use o menu ⋮ → Backup → Restaurar do Drive.",
+                            "Nenhum medicamento ainda.\nToque em \"Medicamento\" para começar.\n\nTem um backup? Use o menu ⋮ → Backup → Restaurar de um arquivo.",
                             textAlign = TextAlign.Center,
                             fontSize = 16.sp,
                             color = Color.Gray,
@@ -664,6 +693,26 @@ fun HomeScreen(openRequest: String? = null, onOpenHandled: () -> Unit = {}) {
                 Reminders.schedule(context, updated)
                 editing = null
             },
+        )
+    }
+
+    importUri?.let { uri ->
+        AlertDialog(
+            onDismissRequest = onImportHandled,
+            title = { Text("Restaurar este backup?") },
+            text = {
+                Text(
+                    if (sorted.isEmpty()) "Os medicamentos e o histórico do arquivo serão carregados no app."
+                    else "Os medicamentos e o histórico atuais serão substituídos pelos do arquivo."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onImportHandled()
+                    restoreFromUri(uri)
+                }) { Text("Restaurar") }
+            },
+            dismissButton = { TextButton(onClick = onImportHandled) { Text("Cancelar") } },
         )
     }
 
