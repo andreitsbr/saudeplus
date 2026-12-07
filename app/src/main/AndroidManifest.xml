@@ -8,6 +8,8 @@
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Pedir para o sistema não restringir o app (lembretes com o app fechado). -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Alarmes no horário exato: Android 12 usa SCHEDULE_EXACT_ALARM; 13+ usa USE_EXACT_ALARM. -->
     <uses-permission
         android:name="android.permission.SCHEDULE_EXACT_ALARM"

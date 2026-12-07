@@ -69,15 +69,48 @@ object Reminders {
     /** Quantos avisos extras ("ainda não tomou") são enviados depois do horário. */
     const val MAX_FOLLOW_UPS = 2
 
-    private fun setAlarm(context: Context, at: LocalDateTime, pi: PendingIntent) {
+    /**
+     * Agenda um alarme. Com [alarmClock], usa o mesmo tipo de alarme de um despertador:
+     * é o único que os celulares com economia de bateria agressiva (Xiaomi, Motorola,
+     * Samsung...) não atrasam nem cortam com o app fechado.
+     */
+    private fun setAlarm(context: Context, at: LocalDateTime, pi: PendingIntent, alarmClock: Boolean = false) {
         val millis = at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         val am = context.getSystemService(AlarmManager::class.java)
         try {
-            if (canScheduleExact(context)) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pi)
-            else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pi)
+            when {
+                alarmClock && canScheduleExact(context) -> {
+                    val show = PendingIntent.getActivity(
+                        context, 4_000_000,
+                        Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                    am.setAlarmClock(AlarmManager.AlarmClockInfo(millis, show), pi)
+                }
+                canScheduleExact(context) -> am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pi)
+                else -> am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pi)
+            }
         } catch (e: SecurityException) {
             am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pi)
         }
+    }
+
+    /** true se o sistema não restringe o app em segundo plano (economia de bateria). */
+    fun ignoringBatteryOptimizations(context: Context): Boolean =
+        context.getSystemService(android.os.PowerManager::class.java)
+            .isIgnoringBatteryOptimizations(context.packageName)
+
+    const val ACTION_TEST = "com.saudeplus.app.TEST"
+    const val EXTRA_NAME = "name"
+
+    /** Teste real do caminho do lembrete: dispara pelo alarme daqui a [seconds], com o app fechado. */
+    fun scheduleTest(context: Context, name: String, seconds: Long = 60) {
+        val pi = PendingIntent.getBroadcast(
+            context, TEST_ID,
+            Intent(context, ReminderReceiver::class.java).setAction(ACTION_TEST).putExtra(EXTRA_NAME, name),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        setAlarm(context, LocalDateTime.now().plusSeconds(seconds), pi, alarmClock = true)
     }
 
     /**
@@ -94,13 +127,13 @@ object Reminders {
             dueToday && !todayAt.plusMinutes(1).isBefore(now) -> now.plusSeconds(2)
             else -> LocalDateTime.of(med.nextDueDate(now.toLocalDate().plusDays(1)), time)
         }
-        setAlarm(context, next, remindIntent(context, med.id))
+        setAlarm(context, next, remindIntent(context, med.id), alarmClock = true)
     }
 
     /** Após disparar, agenda o próximo dia programado (nunca o mesmo dia de novo). */
     internal fun onAlarmFired(context: Context, med: Medication) {
         val time = LocalTime.of(med.hour, med.minute)
-        setAlarm(context, LocalDateTime.of(med.nextDueDate(LocalDate.now().plusDays(1)), time), remindIntent(context, med.id))
+        setAlarm(context, LocalDateTime.of(med.nextDueDate(LocalDate.now().plusDays(1)), time), remindIntent(context, med.id), alarmClock = true)
     }
 
     private fun followUpIntent(context: Context, medId: Int, count: Int): PendingIntent =
@@ -115,7 +148,7 @@ object Reminders {
 
     /** Agenda um novo aviso daqui a [FOLLOW_UP_MINUTES] caso ainda não tenha tomado. */
     internal fun scheduleFollowUp(context: Context, medId: Int, count: Int) {
-        setAlarm(context, LocalDateTime.now().plusMinutes(FOLLOW_UP_MINUTES), followUpIntent(context, medId, count))
+        setAlarm(context, LocalDateTime.now().plusMinutes(FOLLOW_UP_MINUTES), followUpIntent(context, medId, count), alarmClock = true)
     }
 
     /** Marcou como tomado: some com o aviso e cancela as repetições e o aviso ao familiar. */
@@ -316,6 +349,12 @@ object Reminders {
 class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         MedStore.init(context)
+        if (intent.action == Reminders.ACTION_TEST) {
+            val name = intent.getStringExtra(Reminders.EXTRA_NAME) ?: "Seu medicamento"
+            val now = java.time.LocalTime.now()
+            Reminders.showNotification(context, Medication(0, name, "", now.hour, now.minute), test = true)
+            return
+        }
         if (intent.action == Reminders.ACTION_APPOINTMENT) {
             val id = intent.getIntExtra(Reminders.EXTRA_APPT_ID, -1)
             val appt = CareStore.appointments.value.firstOrNull { it.id == id } ?: return

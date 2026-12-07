@@ -189,9 +189,11 @@ fun HomeScreen(openRequest: String? = null, onOpenHandled: () -> Unit = {}) {
 
     var notifOk by remember { mutableStateOf(Reminders.notificationsEnabled(context)) }
     var exactOk by remember { mutableStateOf(Reminders.canScheduleExact(context)) }
+    var batteryOk by remember { mutableStateOf(Reminders.ignoringBatteryOptimizations(context)) }
     LifecycleResumeEffect(Unit) {
         notifOk = Reminders.notificationsEnabled(context)
         exactOk = Reminders.canScheduleExact(context)
+        batteryOk = Reminders.ignoringBatteryOptimizations(context)
         if (exactOk) Reminders.scheduleAll(context)
         onPauseOrDispose { }
     }
@@ -381,6 +383,23 @@ fun HomeScreen(openRequest: String? = null, onOpenHandled: () -> Unit = {}) {
                                 }
                             },
                         )
+                        DropdownMenuItem(
+                            text = { Text("Testar aviso com app fechado") },
+                            leadingIcon = { Icon(Icons.Filled.Notifications, contentDescription = null) },
+                            onClick = {
+                                showMenu = false
+                                if (!Reminders.notificationsEnabled(context)) {
+                                    enableNotifications()
+                                } else {
+                                    Reminders.scheduleTest(context, sorted.firstOrNull()?.name ?: "Seu medicamento")
+                                    Toast.makeText(
+                                        context,
+                                        "Feche o app e bloqueie a tela. O aviso deve chegar em 1 minuto.",
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            },
+                        )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -428,6 +447,23 @@ fun HomeScreen(openRequest: String? = null, onOpenHandled: () -> Unit = {}) {
                         context.startActivity(
                             Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}"))
                         )
+                    },
+                )
+            } else if (!batteryOk) {
+                WarningBanner(
+                    text = "O celular pode bloquear os avisos com o app fechado. Libere o Saúde+ da economia de bateria.",
+                    button = "Liberar",
+                    onClick = {
+                        try {
+                            context.startActivity(
+                                Intent(
+                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:${context.packageName}"),
+                                )
+                            )
+                        } catch (e: Exception) {
+                            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        }
                     },
                 )
             }
