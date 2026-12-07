@@ -95,6 +95,12 @@ object Reminders {
         }
     }
 
+    /** false se o usuário silenciou/bloqueou o canal "Lembretes de medicamentos". */
+    fun channelEnabled(context: Context): Boolean {
+        val ch = context.getSystemService(NotificationManager::class.java).getNotificationChannel(CHANNEL_ID)
+        return ch == null || ch.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
     /** true se o sistema não restringe o app em segundo plano (economia de bateria). */
     fun ignoringBatteryOptimizations(context: Context): Boolean =
         context.getSystemService(android.os.PowerManager::class.java)
@@ -110,7 +116,9 @@ object Reminders {
             Intent(context, ReminderReceiver::class.java).setAction(ACTION_TEST).putExtra(EXTRA_NAME, name),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        setAlarm(context, LocalDateTime.now().plusSeconds(seconds), pi, alarmClock = true)
+        val at = LocalDateTime.now().plusSeconds(seconds)
+        ReminderTestLog.scheduled(context, at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli())
+        setAlarm(context, at, pi, alarmClock = true)
     }
 
     /**
@@ -353,6 +361,7 @@ class ReminderReceiver : BroadcastReceiver() {
             val name = intent.getStringExtra(Reminders.EXTRA_NAME) ?: "Seu medicamento"
             val now = java.time.LocalTime.now()
             Reminders.showNotification(context, Medication(0, name, "", now.hour, now.minute), test = true)
+            ReminderTestLog.fired(context, shown = Reminders.notificationsEnabled(context) && Reminders.channelEnabled(context))
             return
         }
         if (intent.action == Reminders.ACTION_APPOINTMENT) {

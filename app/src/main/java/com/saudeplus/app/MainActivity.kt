@@ -340,6 +340,8 @@ fun HomeScreen(
         AppointmentsScreen(onBack = { screen = null })
     } else if (screen == "familiar") {
         CaregiverScreen(onBack = { screen = null })
+    } else if (screen == "lembretes") {
+        ReminderCheckScreen(onBack = { screen = null }, onEnableNotifications = { enableNotifications() })
     } else if (calendarMed != null) {
         CalendarScreen(
             med = calendarMed,
@@ -404,35 +406,11 @@ fun HomeScreen(
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("Testar notificação") },
+                            text = { Text("Verificar lembretes") },
                             leadingIcon = { Icon(Icons.Filled.Notifications, contentDescription = null) },
                             onClick = {
                                 showMenu = false
-                                if (!Reminders.notificationsEnabled(context)) {
-                                    enableNotifications()
-                                } else {
-                                    val sample = sorted.firstOrNull()
-                                        ?: Medication(0, "Seu medicamento", "", now.hour, now.minute)
-                                    Reminders.showNotification(context, sample, test = true)
-                                    Toast.makeText(context, "Notificação de teste enviada", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Testar aviso com app fechado") },
-                            leadingIcon = { Icon(Icons.Filled.Notifications, contentDescription = null) },
-                            onClick = {
-                                showMenu = false
-                                if (!Reminders.notificationsEnabled(context)) {
-                                    enableNotifications()
-                                } else {
-                                    Reminders.scheduleTest(context, sorted.firstOrNull()?.name ?: "Seu medicamento")
-                                    Toast.makeText(
-                                        context,
-                                        "Feche o app e bloqueie a tela. O aviso deve chegar em 1 minuto.",
-                                        Toast.LENGTH_LONG,
-                                    ).show()
-                                }
+                                screen = "lembretes"
                             },
                         )
                     }
