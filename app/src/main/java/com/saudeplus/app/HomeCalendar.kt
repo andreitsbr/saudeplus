@@ -293,13 +293,21 @@ fun DayDetailDialog(
                 }
 
                 val water = WaterStore.totalOn(date)
-                if (water > 0) {
+                val others = listOf(Drink.COFFEE, Drink.SODA, Drink.TEA)
+                    .map { it to WaterStore.totalOn(date, drink = it) }
+                    .filter { it.second > 0 }
+                if (water > 0 || others.isNotEmpty()) {
                     HorizontalDivider(Modifier.padding(vertical = 6.dp))
-                    Text(
-                        "💧 Água: ${fmtWater(water)} de ${fmtWater(WaterStore.settings.value.goalMl)}",
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF0277BD),
-                    )
+                    if (water > 0) {
+                        Text(
+                            "💧 Água: ${fmtWater(water)} de ${fmtWater(WaterStore.settings.value.goalMl)}",
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF0277BD),
+                        )
+                    }
+                    others.forEach { (d, ml) ->
+                        Text("${d.emoji} ${d.label}: ${fmtWater(ml)} (${WaterStore.countOn(date, d)}×)", fontSize = 14.sp)
+                    }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 6.dp))
                 Text("Sintomas", fontWeight = FontWeight.SemiBold)
